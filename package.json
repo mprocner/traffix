@@ -1,0 +1,25 @@
+{
+  "name": "traffix",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Gra 3D o projektowaniu skrzyżowań i węzłów drogowych",
+  "scripts": {
+    "dev": "vite",
+    "build": "tsc --noEmit && vite build",
+    "preview": "vite preview",
+    "test": "vitest run",
+    "models": "python3 blender/build_models.py"
+  },
+  "dependencies": {
+    "@fontsource-variable/overpass": "^6.0.2",
+    "three": "^0.188.0"
+  },
+  "devDependencies": {
+    "@types/three": "^0.188.0",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plugin-singlefile": "^2.3.4",
+    "vitest": "^5.1.2"
+  }
+}
