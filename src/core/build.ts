@@ -3,18 +3,19 @@ import { alignment, clamp, heightProfile, normAngle, type Path } from './curve';
 import { Line } from './line';
 import type { Network } from './network';
 import { defaultProgram } from './signals';
+import { turboShifts } from './turbo';
 import { autoArrows, classify } from './turns';
 import { L, R, S, type RNode, type Seg, type Turn } from './types';
 
-export interface SegGeom { seg: Seg; cls: RoadClass; path: Path; h: (s: number) => number; len: number; cutA: number; cutB: number; /** krawędzie jezdni z poboczem względem osi, + = prawo a→b */ left: number; right: number }
+export interface SegGeom { seg: Seg; cls: RoadClass; path: Path; h: (s: number) => number; len: number; cutA: number; cutB: number; /** krawędzie jezdni z poboczem względem osi, + = prawo a→b */ left: number; right: number; /** rondo turbinowe: przesunięcie jezdni na zewnątrz w punkcie s */ shift?: (s: number) => number }
 export interface Arm {
   seg: Seg; end: 0 | 1; /** kąt na zewnątrz */ ang: number; ux: number; uz: number;
   inDir?: Dir; outDir?: Dir; nIn: number; nOut: number;
   /** szerokość na prawo / lewo od osi, patrząc na zewnątrz */ wr: number; wl: number;
   cut: number; ox: number; oz: number; ramp: boolean; level: number; stop: boolean;
 }
-export interface Dir { key: number; seg: Seg; rev: boolean; from: number; to: number; lanes: LaneB[]; vlim: number; len: number; outs: Conn[] }
-export interface LaneB { id: number; dir: Dir; idx: number; line: Line; v: Float32Array; conns: Conn[]; feeders: Conn[]; mask: number; turns: number }
+export interface Dir { key: number; seg: Seg; rev: boolean; from: number; to: number; lanes: LaneB[]; vlim: number; len: number; outs: Conn[]; /** pasy rozdzielone separatorem, bez zmiany pasa */ fixed?: boolean }
+export interface LaneB { id: number; dir: Dir; idx: number; line: Line; v: Float32Array; conns: Conn[]; feeders: Conn[]; mask: number; turns: number; /** kierunki, w których pas prowadzi za rondem turbinowym */ guide?: number }
 export interface Conflict { o: Conn; a0: number; a1: number; b0: number; b1: number; merge: boolean; /** -1 ustępuję, 1 mam pierwszeństwo, 0 kto pierwszy */ pr: -1 | 0 | 1 }
 export interface Conn { id: number; node: number; from: LaneB; to: LaneB; turn: Turn; line: Line; v: Float32Array; key: string; conf: Conflict[]; sib: { o: Conn; div: number }[]; level: number; stop: boolean; signal: boolean; flow: boolean }
 export interface NodeB { node: RNode; arms: Arm[]; kind: 'flow' | 'cross' | 'end'; main?: [Arm, Arm]; conns: Conn[] }
@@ -38,6 +39,10 @@ export function build(net: Network): Built {
 
   for (const node of net.nodes.values()) nodes.set(node.id, { node, arms: [], kind: 'end', conns: [] });
 
+  // węzły rond turbinowych: wartość mówi, czy zaczyna się tu nowy pas wewnętrzny
+  const turbo = new Map<number, boolean>();
+  for (const r of net.rings.values()) if (r.turbo) { const sh = turboShifts(net, r.id); for (const s of net.segs.values()) if (s.ring === r.id && net.arms(s.b).some((a) => a.ring !== r.id)) turbo.set(s.b, sh.has(s.b)); }
+
   // 1. ramiona węzłów
   for (const seg of net.segs.values()) {
     const cls = ROADS[seg.type], path = net.geom(seg).path, two = seg.r.length > 0;
@@ -48,8 +53,10 @@ export function build(net: Network): Built {
       const ux = end ? -p1.dx : p0.dx, uz = end ? -p1.dz : p0.dz;
       return { seg, end, ux, uz, ang: Math.atan2(uz, ux), nIn: end ? seg.f.length : seg.r.length, nOut: end ? seg.r.length : seg.f.length, wr: end ? left : right, wl: end ? right : left, cut: 1, ox: 0, oz: 0, ramp: false, level: 1, stop: false };
     };
-    nodes.get(seg.a)!.arms.push(mk(0));
-    nodes.get(seg.b)!.arms.push(mk(1));
+    const A = mk(0), B = mk(1), out = seg.ring && turbo.get(seg.b) ? cls.laneW : 0;
+    B.wr -= out; B.wl += out; // spirala: na końcu odcinka jezdnia jest o pas dalej od środka ronda
+    nodes.get(seg.a)!.arms.push(A);
+    nodes.get(seg.b)!.arms.push(B);
     segs.set(seg.id, { seg, cls, path, h: () => 0, len: path.length, cutA: 0, cutB: 0, left, right });
   }
 
@@ -74,7 +81,7 @@ export function build(net: Network): Built {
       const rest = nb.arms.filter((a) => a !== p && a !== q);
       const isRamp = (x: Arm) => (x.nIn === 0 || x.nOut === 0) && [p, q].some((m) => Math.abs(normAngle(x.ang - m.ang)) < 0.95);
       const dev = Math.PI - Math.abs(normAngle(p.ang - q.ang));
-      if (rest.every(isRamp) && dev < 0.6 && !(nb.node.signals)) {
+      if (rest.every(isRamp) && dev < 0.6 && !nb.node.signals && !turbo.has(nb.node.id)) {
         nb.kind = 'flow'; nb.main = best;
         attach(nb, p, q, rest);
       } else if (p.seg.ring && p.seg.ring === q.seg.ring) nb.main = best;
@@ -123,19 +130,20 @@ export function build(net: Network): Built {
     const max = Math.max(0, g.len - 1.5);
     if (ca + cb > max) { const k = max / (ca + cb); ca *= k; cb *= k; }
     g.cutA = A.cut = ca; g.cutB = B.cut = cb;
+    if (seg.ring && turbo.get(seg.b)) { const l = Math.max(0.1, g.len - ca - cb); g.shift = (s) => { const t = clamp((s - ca) / l, 0, 1); return g.cls.laneW * t * t * (3 - 2 * t); }; }
   }
 
   // 4. pasy
   for (const g of segs.values()) for (const rev of [false, true]) {
     const { seg, cls } = g, masks = rev ? seg.r : seg.f;
     if (!masks.length) continue;
-    const dir: Dir = { key: dirKey(seg.id, rev), seg, rev, from: rev ? seg.b : seg.a, to: rev ? seg.a : seg.b, lanes: [], vlim: (seg.v || cls.v) / 3.6, len: 0, outs: [] };
+    const dir: Dir = { key: dirKey(seg.id, rev), seg, rev, fixed: !!seg.ring && !!net.rings.get(seg.ring)?.turbo, from: rev ? seg.b : seg.a, to: rev ? seg.a : seg.b, lanes: [], vlim: (seg.v || cls.v) / 3.6, len: 0, outs: [] };
     dirs.set(dir.key, dir);
     const s0 = g.cutA, s1 = g.len - g.cutB, n = Math.max(1, Math.ceil((s1 - s0) / 2));
     masks.forEach((mask, i) => {
-      const off = laneOffset(seg, rev, i), px: number[] = [], py: number[] = [], pz: number[] = [], ks: number[] = [];
+      const off0 = laneOffset(seg, rev, i), px: number[] = [], py: number[] = [], pz: number[] = [], ks: number[] = [];
       for (let j = 0; j <= n; j++) {
-        const s = s0 + ((s1 - s0) * (rev ? n - j : j)) / n, p = g.path.at(s);
+        const s = s0 + ((s1 - s0) * (rev ? n - j : j)) / n, p = g.path.at(s), off = off0 + (g.shift?.(s) ?? 0);
         px.push(p.x - p.dz * off); pz.push(p.z + p.dx * off); py.push(g.h(s));
         const r = p.k ? Math.abs(1 / p.k - off) : Infinity;
         ks.push(Number.isFinite(r) ? 1 / Math.max(r, 3) : 0);
@@ -153,9 +161,11 @@ export function build(net: Network): Built {
   // 5. relacje na węzłach
   for (const nb of nodes.values()) {
     if (nb.arms.length < 2) continue;
-    connectNode(nb, conns);
+    connectNode(nb, conns, turbo.get(nb.node.id));
   }
   for (const c of conns) { c.from.conns.push(c); c.from.dir.outs.push(c); c.to.feeders.push(c); }
+
+  turboGuides(nodes, turbo);
 
   // na skrzyżowanie bez pierwszeństwa i bez świateł wjeżdża się powoli
   for (const c of conns) if (!c.flow && !c.signal && c.level < 2 && !c.from.dir.seg.ring) for (let j = 0; j < c.v.length; j++) c.v[j] = Math.min(c.v[j], 7.5);
@@ -241,7 +251,7 @@ function armLevels(nb: NodeB) {
   }
 }
 
-function connectNode(nb: NodeB, all: Conn[]) {
+function connectNode(nb: NodeB, all: Conn[], turbo?: boolean) {
   armLevels(nb);
   const flow = nb.kind === 'flow';
   const barrier = nb.arms.filter((a) => ROADS[a.seg.type].barrier && a.nIn && a.nOut);
@@ -268,6 +278,8 @@ function connectNode(nb: NodeB, all: Conn[]) {
     all.push(c); nb.conns.push(c);
     used.set(to, [...(used.get(to) ?? []), c]);
   };
+
+  if (turbo !== undefined) { turboNode(nb, turbo, add); conflicts(nb); return; }
 
   for (const arm of nb.arms) {
     const d = arm.inDir;
@@ -322,6 +334,41 @@ function connectNode(nb: NodeB, all: Conn[]) {
     }
   }
   conflicts(nb);
+}
+
+/** Pasy ronda turbinowego: skrajny zjeżdża, a przy nowym pasie wewnętrznym pozostałe przechodzą o jeden na zewnątrz. */
+function turboNode(nb: NodeB, shift: boolean, add: (from: LaneB, to: LaneB, turn: Turn, arm: Arm) => void) {
+  const rin = nb.arms.find((a) => a.seg.ring && a.inDir)!, rout = nb.arms.find((a) => a.seg.ring && a.outDir)!, from = rin.inDir!.lanes, to = rout.outDir!.lanes, n = from.length;
+  for (const l of from) l.turns = 0;
+  from.forEach((l, i) => { const k = shift ? i + 1 : i; if (k < to.length) { l.turns |= S; add(l, to[k], S, rin); } });
+  for (const x of nb.arms) {
+    if (x.seg.ring) continue;
+    const ex = x.outDir?.lanes, en = x.inDir?.lanes;
+    if (ex) for (let j = 0; j < (shift ? Math.min(n, ex.length) : 1); j++) { const l = from[n - 1 - j]; l.turns |= R; add(l, ex[ex.length - 1 - j], R, rin); }
+    if (en) en.forEach((l, i) => {
+      l.turns = R;
+      const k = Math.max(0, to.length - en.length + i);
+      for (let q = i ? k : 0; q <= k; q++) add(l, to[q], R, x);
+    });
+  }
+}
+
+/** Dokąd prowadzi każdy pas wlotu na rondo turbinowe; z tego powstają strzałki na jezdni. */
+function turboGuides(nodes: Map<number, NodeB>, turbo: Map<number, boolean>) {
+  for (const id of turbo.keys()) {
+    const nb = nodes.get(id)!;
+    for (const x of nb.arms) if (!x.seg.ring && x.inDir) for (const l of x.inDir.lanes) {
+      const hit = new Map<Arm, number>(), seen = new Set<LaneB>(), open = l.conns.map((c) => c.to);
+      while (open.length) {
+        const q = open.pop()!; if (seen.has(q)) continue; seen.add(q);
+        if (!q.dir.seg.ring) { const at = nodes.get(q.dir.from)!, o = at.arms.find((a) => a.outDir === q.dir)!; if (at !== nb) hit.set(o, normAngle(o.ang - x.ang - Math.PI)); continue; }
+        if (q.dir.to !== id) for (const c of q.conns) open.push(c.to);
+      }
+      const all = [...nodes.values()].filter((m) => m !== nb && turbo.has(m.node.id)).flatMap((m) => m.arms.filter((a) => !a.seg.ring && a.outDir && a !== x && a.outDir !== undefined && m.arms.some((r) => r.seg.ring === nb.arms.find((e) => e.seg.ring)!.seg.ring)));
+      const cls = classify(all.map((o) => normAngle(o.ang - x.ang - Math.PI)));
+      l.guide = all.reduce((m, o, i) => (hit.has(o) ? m | cls[i] : m), 0);
+    }
+  }
 }
 
 function pickThrough(b: Arm[]): [Arm, Arm] {

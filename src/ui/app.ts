@@ -13,6 +13,9 @@ import { CapacityTest } from '../sim/capacity';
 import { DT, Sim, type Demand } from '../sim/sim';
 import { Editor, type Limits, type Tool } from '../tools/editor';
 import { h, icon, mln, nf } from './dom';
+import { orphanSigns, signSpot, type SignDesign } from '../core/sign';
+import { turboMinR, turboShifts } from '../core/turbo';
+import { signDesigner } from './signs';
 import { compass, signalEditor, toward } from './signals';
 import { getImage, isNet, isProject, putImage, Store, type Project } from './store';
 
@@ -41,8 +44,8 @@ export class App {
     const self = this;
     this.editor = new Editor({
       world: this.world, get net() { return self.net; }, get limits() { return self.limits; }, get locked() { return self.locked; }, isCross: (id) => self.built.nodes.get(id)?.kind === 'cross' && self.net.arms(id).length > 2,
-      sides: (id) => { const g = self.built.segs.get(id); return g ? [g.left + g.cls.sidewalk, g.right + g.cls.sidewalk] : [4, 4]; },
-      commit: (f) => this.commit(f), toast: (m) => this.toast(m), changed: () => { if (this.screen === 'gra') { this.drawTools(); this.drawSide(); } },
+      sides: (id) => { const g = self.built.segs.get(id); return g ? [g.left + g.cls.sidewalk, g.right + g.cls.sidewalk, g.shift] : [4, 4]; },
+      commit: (f) => this.commit(f), toast: (m) => this.toast(m), changed: () => { if (this.editor.sel?.id !== this.signUndo) this.signUndo = -1; if (this.screen === 'gra') { this.drawTools(); this.drawSide(); } },
       tip: (t, x, y) => { this.tipEl.hidden = !t; if (t) { this.tipEl.textContent = t.text; this.tipEl.classList.toggle('zle', !!t.bad); this.tipEl.style.transform = `translate(${Math.min(x + 18, innerWidth - 250)}px,${Math.min(y + 20, innerHeight - 60)}px)`; } },
     });
     addEventListener('keydown', (e) => this.key(e));
@@ -86,7 +89,7 @@ export class App {
       if (c > this.limits.budget + 1e-6 && c > c0) return back(`Budżet nie wystarczy: brakuje ${mln(c - this.limits.budget)} mln zł.`);
       const hit = blockedProps(this.net), b = hit.find((p) => p.locked && isBuilding(p.kind));
       if (b) return back(`Na trasie stoi: ${propDef(b.kind)?.name ?? 'budynek'}. Poprowadź drogę obok.`);
-      for (const p of hit) this.net.props.delete(p.id);
+      for (const p of [...hit, ...orphanSigns(this.net)]) this.net.props.delete(p.id);
       const after = JSON.stringify(this.net.toJSON()); if (after === before) return true;
       this.refresh();
     } catch (e) { console.error(e); this.net.load(JSON.parse(before)); this.refresh(); this.toast('Tak się nie da połączyć dróg. Spróbuj trochę inaczej.'); return false; }
@@ -96,10 +99,19 @@ export class App {
     this.later(); this.drawAll();
     return true;
   }
+  private signUndo = -1;
+  /** Zmiana projektu znaku bez przebudowy dróg; cała seria poprawek cofa się jednym krokiem. */
+  private editSign(id: number, d: SignDesign) {
+    const p = this.net.props.get(id); if (!p?.sign || this.locked) return;
+    const snap = JSON.stringify(this.net.toJSON());
+    if (d.mount !== p.sign.mount) { const q = signSpot(this.net, p.x, p.z, p.h ?? 0, d.mount, this.world.boards.half(d), p.rot, true); if (!q) { this.toast('Bramownica i wysięgnik muszą stać nad drogą. Przesuń znak bliżej jezdni.'); this.drawSide(); return; } Object.assign(p, q); }
+    if (this.signUndo !== id) { this.signUndo = id; this.undoS.push(snap); this.redoS = []; }
+    p.sign = d; this.world.boards.set(this.net); this.editor.touch(); this.later(); this.drawTools();
+  }
   private refresh() { this.built = build(this.net); this.world.setNetwork(this.net, this.built); this.resetSim(); this.editor.touch(); this.drawMarks(); }
   private resetSim() { this.acc = 0; this.sim = this.screen === 'gra' ? new Sim(this.built, this.demands(0.85), { seed: 7, heavy: this.level?.heavy ?? this.project?.heavy }) : this.sim; }
   undo() { this.step(this.undoS, this.redoS); } redo() { this.step(this.redoS, this.undoS); }
-  private step(a: string[], b: string[]) { if (this.locked || !a.length) return; b.push(JSON.stringify(this.net.toJSON())); this.net.load(JSON.parse(a.pop()!)); this.editor.sel = null; this.editor.pts = []; this.refresh(); this.later(); this.drawAll(); }
+  private step(a: string[], b: string[]) { if (this.locked || !a.length) return; b.push(JSON.stringify(this.net.toJSON())); this.net.load(JSON.parse(a.pop()!)); this.editor.sel = null; this.editor.pts = []; this.signUndo = -1; this.refresh(); this.later(); this.drawAll(); }
   private later() { clearTimeout(this.saveT); this.saveT = window.setTimeout(() => this.save(), 500); }
   save() {
     if (this.screen !== 'gra' || this.peek) return;
@@ -221,7 +233,7 @@ export class App {
     const t = this.editor.tool, b = (id: Tool, nm: string, key: string, cls = '') => h('button', { class: `znak ${cls}${t === id && !this.panel ? ' wl' : ''}`, 'aria-pressed': t === id, title: `${nm} (${key})`, onclick: () => { this.panel = null; this.editor.setTool(id); } }, h('i', {}, icon(id)), h('span', {}, nm));
     const p = (id: 'inlets' | 'underlay' | 'templates', nm: string) => h('button', { class: `znak ${this.panel === id ? 'wl' : ''}`, title: nm, onclick: () => { this.panel = this.panel === id ? null : id; this.editor.setTool('select'); } }, h('i', {}, icon(id)), h('span', {}, nm));
     this.hud.tools.replaceChildren(...[
-      b('select', 'Zaznacz', '1'), b('road', 'Droga', '2'), this.has('ring') && b('ring', 'Rondo', '3'), this.has('junction') && b('junction', 'Skrzyżowania', '4'), b('props', 'Otoczenie', '5'), b('bulldoze', 'Usuń', '6', 'zakaz'),
+      b('select', 'Zaznacz', '1'), b('road', 'Droga', '2'), this.has('ring') && b('ring', 'Rondo', '3'), this.has('junction') && b('junction', 'Skrzyżowania', '4'), b('props', 'Otoczenie', '5'), b('sign', 'Własny znak', '6'), b('bulldoze', 'Usuń', '7', 'zakaz'),
       !this.level && p('inlets', 'Ruch'), !this.level && p('templates', 'Wzorce'), !this.level && p('underlay', 'Podkład'),
       h('button.znak.maly', { title: 'Cofnij (Ctrl+Z)', disabled: !this.undoS.length, onclick: () => this.undo() }, h('i', {}, icon('undo')), h('span', {}, 'Cofnij')), h('button.znak.maly', { title: 'Ponów (Ctrl+Y)', disabled: !this.redoS.length, onclick: () => this.redo() }, h('i', {}, icon('redo')), h('span', {}, 'Ponów')),
     ].filter((x): x is HTMLElement => !!x));
@@ -234,7 +246,7 @@ export class App {
     const act = document.activeElement?.id;
     if (this.locked) c = null;
     else if (this.panel === 'inlets') c = this.inletPanel(); else if (this.panel === 'underlay') c = this.underlayPanel(); else if (this.panel === 'templates') c = this.templatePanel();
-    else if (e.tool === 'road') c = this.roadPanel(); else if (e.tool === 'ring') c = this.ringTool(); else if (e.tool === 'props') c = this.propPanel();
+    else if (e.tool === 'road') c = this.roadPanel(); else if (e.tool === 'ring') c = this.ringTool(); else if (e.tool === 'props') c = this.propPanel(); else if (e.tool === 'sign') c = [h('h3', {}, 'Własny znak'), h('p.opis', {}, 'Zaprojektuj znak, a potem kliknij miejsce. Znaki są za darmo i nie zmieniają ruchu.'), signDesigner(e.sign, (d) => { e.sign = d; e.touch(); }, [])];
     else if (s?.kind === 'seg') c = this.segPanel(s.id); else if (s?.kind === 'node') c = this.nodePanel(s.id); else if (s?.kind === 'ring') c = this.ringPanel(s.id); else if (s?.kind === 'prop') c = this.propSel(s.id);
     else if (e.tool === 'junction') c = [h('h3', {}, 'Skrzyżowania'), h('p', {}, 'Kliknij skrzyżowanie, żeby ustawić znaki, światła albo zamienić je w rondo.')];
     else if (e.tool === 'bulldoze') c = [h('h3', {}, 'Usuń'), h('p', {}, 'Kliknij drogę, rondo albo obiekt. Koszt wraca do budżetu w całości.')];
@@ -262,7 +274,12 @@ export class App {
       h('p.opis', {}, 'Klikaj kolejne punkty. Dwuklik lub Enter kończy, Esc przerywa, Backspace cofa punkt. Kliknięcie w istniejącą drogę od razu ją podłącza.'),
       e.pts.length > 1 ? h('button.glowny', { onclick: () => e.finish() }, 'Zakończ drogę') : null];
   }
-  private ringTool() { const r = this.editor.ring, e = this.editor; return [h('h3', {}, 'Rondo'), this.slider('prom', 'Promień', r.r, 12, this.level ? 60 : 120, 1, (v) => `${v} m`, (v) => { r.r = v; e.touch(); }, true), this.stepper('rp', 'Pasy', String(r.lanes), r.lanes > 1 ? () => { r.lanes--; this.drawSide(); e.touch(); } : null, r.lanes < Math.min(3, this.limits.maxLanes) ? () => { r.lanes++; this.drawSide(); e.touch(); } : null), this.limits.maxH > 0 ? this.stepper('wys', 'Wysokość (Q / E)', `${e.height.toLocaleString('pl-PL')} m`, e.height > 0 ? () => e.setHeight(e.height - 0.5) : null, e.height < this.limits.maxH ? () => e.setHeight(e.height + 0.5) : null) : null, h('p.opis', {}, 'Kliknij skrzyżowanie albo puste miejsce. Drogi przecinające okrąg podłączą się same.')]; }
+  private turboSwitch(on: boolean, set: (t: boolean) => void) {
+    if (!this.has('turbo')) return null;
+    return h('div', {}, h('div.przelacz', {}, h('button', { class: on ? '' : 'wl', onclick: () => set(false) }, 'Zwykłe'), h('button', { class: on ? 'wl' : '', onclick: () => set(true) }, 'Turbinowe')),
+      on ? h('p.opis', { style: 'margin-top:8px' }, 'Pasy prowadzą spiralą do zjazdów i są rozdzielone separatorami, więc pas wybiera się przed wjazdem. Najlepsze, gdy jeden kierunek jest wyraźnie główny.') : null);
+  }
+  private ringTool() { const r = this.editor.ring, e = this.editor; return [h('h3', {}, 'Rondo'), this.turboSwitch(r.turbo, (t) => e.setTurbo(t)), this.slider('prom', 'Promień', r.r, r.turbo ? turboMinR(r.lanes) : 12, this.level ? 60 : 120, 1, (v) => `${v} m`, (v) => { r.r = v; e.touch(); }, true), this.stepper('rp', 'Pasy', String(r.lanes), r.lanes > (r.turbo ? 2 : 1) ? () => { r.lanes--; this.drawSide(); e.touch(); } : null, r.lanes < Math.min(3, this.limits.maxLanes) ? () => { r.lanes++; if (r.turbo) r.r = Math.max(r.r, turboMinR(r.lanes)); this.drawSide(); e.touch(); } : null), this.limits.maxH > 0 ? this.stepper('wys', 'Wysokość (Q / E)', `${e.height.toLocaleString('pl-PL')} m`, e.height > 0 ? () => e.setHeight(e.height - 0.5) : null, e.height < this.limits.maxH ? () => e.setHeight(e.height + 0.5) : null) : null, h('p.opis', {}, 'Kliknij skrzyżowanie albo puste miejsce. Drogi przecinające okrąg podłączą się same.')]; }
 
   private segPanel(id: number) {
     const n = this.net, s = n.segs.get(id); if (!s) return null;
@@ -274,8 +291,8 @@ export class App {
     const lanes = (k: 'f' | 'r') => {
       const node = this.built.nodes.get(k === 'f' ? s.b : s.a)!, dir = this.built.dirs.get(id * 2 + (k === 'r' ? 1 : 0)), poss = new Set(node.conns.filter((q) => q.from.dir === dir).map((q) => q.turn));
       for (const a of node.arms) if (a.seg.id !== id && a.nOut) { let d = a.ang - angle(k === 'f' ? 1 : 0); while (d > Math.PI) d -= 2 * Math.PI; while (d <= -Math.PI) d += 2 * Math.PI; poss.add((Math.abs(d) < 0.6 ? S : d > 0 ? R : L) as Turn); }
-      return h('div.pasy', {}, h('span', {}, `Jadący na ${toward(angle(k === 'f' ? 1 : 0))}`), node.kind !== 'cross' ? h('small', {}, 'Strzałki ustawia się tylko przed skrzyżowaniem.') : null,
-        node.kind === 'cross' && this.has('lanes') ? h('div.rzadpasow', {}, s[k].map((mask, i) => h('div.pas', {}, ([L, S, R] as Turn[]).map((t) => { const eff = mask || dir?.lanes[i]?.turns || 0; return h('button', { id: `st${k}${i}${t}`, disabled: !poss.has(t), class: eff & t ? (mask ? 'wl' : 'auto') : '', 'aria-label': `Pas ${i + 1}, ${t === L ? 'w lewo' : t === S ? 'prosto' : 'w prawo'}`, onclick: () => up((q) => { const all = this.built.dirs.get(id * 2 + (k === 'r' ? 1 : 0))!.lanes.map((l) => l.turns); if (q[k].every((v) => !v)) q[k] = all; const v = (q[k][i] || all[i]) ^ t; if (v) q[k][i] = v; }) }, h('span', {}, t === L ? '↰' : t === S ? '↑' : '↱')); })))) : null,
+      return h('div.pasy', {}, h('span', {}, `Jadący na ${toward(angle(k === 'f' ? 1 : 0))}`), node.kind !== 'cross' ? h('small', {}, 'Strzałki ustawia się tylko przed skrzyżowaniem.') : dir?.lanes.some((l) => l.guide) ? h('small', {}, 'Przed rondem turbinowym strzałki wynikają z układu spirali.') : null,
+        node.kind === 'cross' && this.has('lanes') ? h('div.rzadpasow', {}, s[k].map((mask, i) => h('div.pas', {}, ([L, S, R] as Turn[]).map((t) => { const eff = dir?.lanes[i]?.guide || mask || dir?.lanes[i]?.turns || 0; return h('button', { id: `st${k}${i}${t}`, disabled: !poss.has(t) || dir?.lanes.some((l) => l.guide), class: eff & t ? (mask ? 'wl' : 'auto') : '', 'aria-label': `Pas ${i + 1}, ${t === L ? 'w lewo' : t === S ? 'prosto' : 'w prawo'}`, onclick: () => up((q) => { const all = this.built.dirs.get(id * 2 + (k === 'r' ? 1 : 0))!.lanes.map((l) => l.turns); if (q[k].every((v) => !v)) q[k] = all; const v = (q[k][i] || all[i]) ^ t; if (v) q[k][i] = v; }) }, h('span', {}, t === L ? '↰' : t === S ? '↑' : '↱')); })))) : null,
         node.kind === 'cross' && s[k].some((v) => v) ? h('button.mini', { onclick: () => up((q) => { q[k].fill(0); }) }, 'Strzałki automatyczne') : null);
     };
     return [...head, s.ring ? null : this.types(s.type, (t) => up((q) => { q.type = t; const k = ROADS[t].maxLanes; q.f.length = Math.min(q.f.length, k); q.r.length = Math.min(q.r.length, k); })),
@@ -298,17 +315,26 @@ export class App {
     return [h('h3', {}, onRing ? 'Wlot ronda' : 'Skrzyżowanie'),
       this.has('signals') ? h('div.przelacz', {}, h('button', { class: q.signals ? '' : 'wl', onclick: () => set(false) }, 'Znaki'), h('button', { class: q.signals ? 'wl' : '', onclick: () => set(true) }, 'Światła')) : null, this.has('signals') && !q.signals ? h('p.opis', {}, `Światła kosztują ${mln(COST.signals)} mln zł.`) : null,
       ...(q.signals ? [signalEditor(nb, (p) => this.commit((m) => { m.nodes.get(id)!.prog = p; return undefined; }))] : !this.has('signs') ? [] : nb.arms.filter((a) => a.nIn).map((a) => { const cur = a.end ? a.seg.signB : a.seg.signA; return h('label.wybor', {}, h('span', {}, h('i', { class: `mz ${a.stop ? 'stop' : a.level === 2 ? 'prio' : a.level === 0 ? 'yield' : 'brak'}` }), `Wlot ${compass(a.ang)}`), h('select', { id: `zn${a.seg.id}${a.end}`, disabled: onRing, onchange: (e: Event) => sg(a, (e.target as HTMLSelectElement).value as Sign) }, ([['auto', 'automatycznie'], ['prio', 'pierwszeństwo'], ['yield', 'ustąp'], ['stop', 'STOP']] as const).map(([v, t]) => h('option', { value: v, selected: cur === v }, t)))); })),
+      onRing ? this.shiftBox(id) : null,
       onRing ? null : this.slider('naroz', 'Narożniki', q.cr ?? 7, 3, 25, 1, (v) => `${v} m`, (v) => { this.commit((m) => { m.nodes.get(id)!.cr = v; return undefined; }); }),
-      this.has('ring') && !onRing ? h('button', { onclick: () => { const r = this.editor.ring; if (this.commit((m) => { const k = m.nodes.get(id)!, z = m.addRoundabout(k.x, k.z, k.h, Math.max(r.r, 17), r.lanes, this.limits.plot); return z.ok ? undefined : z.err; })) this.editor.select(null); } }, `Zamień w rondo (${mln(COST.ringBase)} mln zł + jezdnia)`) : null,
+      this.has('ring') && !onRing ? h('button', { onclick: () => { const r = this.editor.ring; if (this.commit((m) => { const k = m.nodes.get(id)!, z = m.addRoundabout(k.x, k.z, k.h, Math.max(r.r, 17), r.lanes, this.limits.plot, 'ulica', r.turbo); return z.ok ? undefined : z.err; })) this.editor.select(null); } }, `Zamień w rondo (${mln(COST.ringBase)} mln zł + jezdnia)`) : null,
       h('button.grozny', { onclick: () => this.editor.remove({ kind: 'node', id }) }, 'Usuń z drogami')];
+  }
+  /** Rondo turbinowe: czy przy tym wlocie zaczyna się nowy pas wewnętrzny. */
+  private shiftBox(id: number) {
+    const rid = this.net.arms(id).find((s) => s.ring)?.ring, r = rid && this.net.rings.get(rid); if (!rid || !r || !r.turbo) return null;
+    const cur = turboShifts(this.net, rid), on = cur.has(id), ring = new Set([...this.net.segs.values()].filter((s) => s.ring === rid).map((s) => s.a));
+    return h('div', {}, h('label.znacznik', {}, h('input#nowypas', { type: 'checkbox', checked: on, disabled: on && cur.size === 1, onchange: () => { this.commit((m) => { for (const k of ring) m.nodes.get(k)!.shift = k === id ? !on : cur.has(k); return undefined; }); this.drawSide(); } }), h('span', {}, 'Tu zaczyna się nowy pas wewnętrzny')), h('p.opis', {}, 'Pozostałe pasy przesuwają się na zewnątrz, a skrajny musi zjechać.'),
+      h('button.mini', { onclick: () => this.commit((m) => { for (const k of ring) m.nodes.get(k)!.shift = undefined; return undefined; }) }, 'Dobierz automatycznie'));
   }
   private ringPanel(id: number) {
     const n = this.net, r = n.rings.get(id); if (!r) return null;
-    const lanes = [...n.segs.values()].find((s) => s.ring === id)?.f.length ?? 1, set = (rad: number, l: number, hh = r.h) => this.commit((m) => { const q = m.setRing(id, r.x, r.z, hh, rad, l, this.limits.plot); return q.ok ? undefined : q.err; });
-    return [h('h3', {}, 'Rondo'), this.slider('rr', 'Promień', r.r, 12, this.level ? 60 : 120, 1, (v) => `${v} m`, (v) => { set(v, lanes); }), this.stepper('rl', 'Pasy', String(lanes), lanes > 1 ? () => set(r.r, lanes - 1) : null, lanes < Math.min(3, this.limits.maxLanes) ? () => set(r.r, lanes + 1) : null), this.limits.maxH ? this.stepper('rh', 'Wysokość', `${r.h.toLocaleString('pl-PL')} m`, r.h > 0 ? () => set(r.r, lanes, Math.max(0, r.h - 0.5)) : null, r.h < this.limits.maxH ? () => set(r.r, lanes, r.h + 0.5) : null) : null, h('p.opis', {}, 'Przeciągnij środek, żeby przesunąć rondo razem z wlotami.'), h('button.grozny', { onclick: () => this.editor.remove({ kind: 'ring', id }) }, 'Usuń rondo')];
+    const lanes = [...n.segs.values()].find((s) => s.ring === id)?.f.length ?? 1, set = (rad: number, l: number, hh = r.h, t = !!r.turbo) => this.commit((m) => { const q = m.setRing(id, r.x, r.z, hh, rad, l, this.limits.plot, t); return q.ok ? undefined : q.err; });
+    return [h('h3', {}, r.turbo ? 'Rondo turbinowe' : 'Rondo'), this.turboSwitch(!!r.turbo, (t) => { const l = t ? Math.max(2, lanes) : lanes; set(t ? Math.max(r.r, turboMinR(l)) : r.r, l, r.h, t); }), this.slider('rr', 'Promień', r.r, r.turbo ? turboMinR(lanes) : 12, this.level ? 60 : 120, 1, (v) => `${v} m`, (v) => { set(v, lanes); }), this.stepper('rl', 'Pasy', String(lanes), lanes > (r.turbo ? 2 : 1) ? () => set(r.r, lanes - 1) : null, lanes < Math.min(3, this.limits.maxLanes) ? () => set(r.turbo ? Math.max(r.r, turboMinR(lanes + 1)) : r.r, lanes + 1) : null), this.limits.maxH ? this.stepper('rh', 'Wysokość', `${r.h.toLocaleString('pl-PL')} m`, r.h > 0 ? () => set(r.r, lanes, Math.max(0, r.h - 0.5)) : null, r.h < this.limits.maxH ? () => set(r.r, lanes, r.h + 0.5) : null) : null, h('p.opis', {}, 'Przeciągnij środek, żeby przesunąć rondo razem z wlotami.'), h('button.grozny', { onclick: () => this.editor.remove({ kind: 'ring', id }) }, 'Usuń rondo')];
   }
   private propPanel() { return [h('h3', {}, 'Otoczenie'), h('p.opis', {}, 'Ozdoby są za darmo. Latarnie i ekrany kliknij na poboczu, a staną wzdłuż całej drogi.'), ...(['Zieleń', 'Budynki', 'Infrastruktura'] as const).flatMap((g) => [h('h4', {}, g), h('div.obiekty', {}, PROPS.filter((p) => p.group === g).map((p) => h('button', { class: p.kind === this.editor.prop ? 'wl' : '', onclick: () => { this.editor.prop = p.kind; this.editor.touch(); this.drawSide(); } }, p.name)))]), this.slider('obrot', 'Obrót (R)', Math.round((this.editor.propRot * 180) / Math.PI), 0, 345, 15, (v) => `${v}°`, (v) => { this.editor.propRot = (v * Math.PI) / 180; }, true)]; }
-  private propSel(id: number) { const p = this.net.props.get(id); if (!p) return null; const fix = p.locked && isBuilding(p.kind); return [h('h3', {}, propDef(p.kind)?.name ?? 'Obiekt'), fix ? h('p.opis', {}, 'Ten budynek zostaje. Poprowadź drogę obok.') : this.slider('po', 'Obrót', Math.round((((p.rot % 6.2832) + 6.2832) % 6.2832) * 57.2958), 0, 360, 15, (v) => `${v}°`, (v) => { this.commit((m) => { m.props.get(id)!.rot = v / 57.2958; return undefined; }); }), fix ? null : h('button.grozny', { onclick: () => this.editor.remove({ kind: 'prop', id }) }, 'Usuń')]; }
+  private propSel(id: number) { const p = this.net.props.get(id); if (!p) return null;
+    if (p.sign) return [h('h3', {}, 'Własny znak'), signDesigner(p.sign, (d) => this.editSign(id, d), [h('div.rzad', {}, h('button', { onclick: () => { this.editor.sign = structuredClone(this.net.props.get(id)!.sign!); this.editor.setTool('sign'); } }, 'Postaw kopię'), h('button.grozny', { onclick: () => this.editor.remove({ kind: 'prop', id }) }, 'Usuń znak'))])]; const fix = p.locked && isBuilding(p.kind); return [h('h3', {}, propDef(p.kind)?.name ?? 'Obiekt'), fix ? h('p.opis', {}, 'Ten budynek zostaje. Poprowadź drogę obok.') : this.slider('po', 'Obrót', Math.round((((p.rot % 6.2832) + 6.2832) % 6.2832) * 57.2958), 0, 360, 15, (v) => `${v}°`, (v) => { this.commit((m) => { m.props.get(id)!.rot = v / 57.2958; return undefined; }); }), fix ? null : h('button.grozny', { onclick: () => this.editor.remove({ kind: 'prop', id }) }, 'Usuń')]; }
 
   // ---- tryb wolny ----
   private inletPanel() {
@@ -439,8 +465,8 @@ export class App {
     if (k === ' ') { if (t.tagName !== 'BUTTON') { e.preventDefault(); this.playing = !this.playing; this.drawBar(); } return; }
     if (k === 'h') { this.heat = !this.heat; this.world.setHeat(this.heat); this.drawBar(); return; } if (k === 'f') { this.fit(); ed.touch(); return; } if (k === 't') { this.camTop(); ed.touch(); return; }
     if (this.locked) return;
-    const tool = ({ 1: 'select', 2: 'road', 3: 'ring', 4: 'junction', 5: 'props', 6: 'bulldoze' } as Record<string, Tool>)[k];
-    if (tool && (tool === 'select' || tool === 'road' || tool === 'props' || tool === 'bulldoze' || this.has(tool as ToolId))) { this.panel = null; ed.setTool(tool); return; }
+    const tool = ({ 1: 'select', 2: 'road', 3: 'ring', 4: 'junction', 5: 'props', 6: 'sign', 7: 'bulldoze' } as Record<string, Tool>)[k];
+    if (tool && (tool === 'select' || tool === 'road' || tool === 'props' || tool === 'sign' || tool === 'bulldoze' || this.has(tool as ToolId))) { this.panel = null; ed.setTool(tool); return; }
     if (k === 'escape') { this.panel = null; ed.cancel(); } else if (k === 'enter' && t.tagName !== 'BUTTON') ed.finish(); else if (k === 'e' || k === 'pageup') ed.setHeight(ed.height + 0.5); else if (k === 'q' || k === 'pagedown') ed.setHeight(ed.height - 0.5);
     else if (k === '[') ed.setRadius(ed.radius - 5); else if (k === ']') ed.setRadius(ed.radius + 5); else if (k === 'r') { ed.propRot = (ed.propRot + Math.PI / 12) % (2 * Math.PI); this.drawSide(); }
     else if (k === 'backspace' && ed.pts.length) { e.preventDefault(); ed.back(); } else if ((k === 'delete' || k === 'backspace') && ed.sel) ed.remove(ed.sel);

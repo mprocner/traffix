@@ -1,4 +1,4 @@
-// Sprawdza zbudowaną grę prawdziwą myszą: npm run build && node tests/e2e.mjs [poziom|edytor|ograniczenia|pliki]
+// Sprawdza zbudowaną grę prawdziwą myszą: npm run build && node tests/e2e.mjs [poziom|edytor|ograniczenia|znaki|pliki]
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -56,16 +56,27 @@ await Promise.all([
     const q = await t.at(-75, 0); await p.mouse.dblclick(...q); await p.waitForTimeout(150); t.ok(await t.ev(() => traffix.net.segs.get(traffix.editor.sel.id)?.bends.length === 1), 'dwuklik dodaje łuk');
     await t.drag([-75, 0], [-75, 30]); t.ok(await t.ev(() => Math.abs(traffix.net.segs.get(traffix.editor.sel.id).bends[0].z - 30) < 3), 'przeciągnięcie zmienia łuk'); await t.shot('luk');
     await p.keyboard.press('3'); await t.click(-20, 0); t.ok(await t.ev(() => traffix.net.rings.size === 1), 'skrzyżowanie zamienione w rondo'); await t.shot('rondo');
-    await p.keyboard.press('6'); await t.click(40, 0); const c = await t.n(); await p.keyboard.press('Control+z'); t.ok((await t.n()).segs > c.segs, 'cofnięcie usunięcia');
+    await p.keyboard.press('7'); await t.click(40, 0); const c = await t.n(); await p.keyboard.press('Control+z'); t.ok((await t.n()).segs > c.segs, 'cofnięcie usunięcia');
     for (let i = 0; i < 12; i++) await p.keyboard.press('Control+z'); t.ok((await t.n()).segs === 0, 'cofnięcie do pustej działki'); for (let i = 0; i < 12; i++) await p.keyboard.press('Control+y'); t.ok((await t.n()).segs === c.segs, 'ponowienie wszystkiego');
   }),
   session(browser, 'ograniczenia', async (t) => {
     const { p } = t; await p.click('.tablica.biala'); await p.click('dialog .glowny'); await p.waitForTimeout(200);
-    await t.click(-76, 0); await t.click(-60, -25); await t.click(50, -25); await t.click(50, 35); await t.move(-15, 35); t.ok((await p.textContent('#tip')).startsWith('Brakuje'), 'podgląd ostrzega o budżecie'); await t.shot('budzet'); await t.click(-15, 35); await p.keyboard.press('Enter');
+    await t.ev(() => { traffix.limits.budget = 2; }); // mały budżet, żeby wystarczyła krótka droga
+    await t.click(-76, 0); await t.click(-60, -25); await t.click(50, -25); await t.click(50, 35); await t.move(-10, 20); t.ok((await p.textContent('#tip')).startsWith('Brakuje'), 'podgląd ostrzega o budżecie'); await t.shot('budzet'); await t.click(-10, 20); await p.keyboard.press('Enter');
     t.ok((await t.toast()).includes('Budżet'), 'droga ponad budżet odrzucona'); t.ok((await t.n()).segs === 3, 'sieć bez zmian po odrzuceniu');
     await p.keyboard.press('Escape'); const h = await t.ev(() => { const b = [...traffix.net.props.values()].find((q) => q.locked && q.kind.startsWith('dom')); return b && [b.x, b.z]; });
     if (h) { await p.keyboard.press('2'); await t.click(h[0] - 25, h[1] + 3); await t.click(h[0] + 14, h[1] + 3); await p.keyboard.press('Enter'); t.ok((await t.toast()).includes('Na trasie stoi'), 'budynku nie da się przejechać'); } await p.keyboard.press('Escape');
-    await p.keyboard.press('Escape'); await p.keyboard.press('6'); await t.click(-86, 0); t.ok((await t.toast()).includes('nie można'), 'stałego wlotu nie można usunąć');
+    await p.keyboard.press('Escape'); await p.keyboard.press('7'); await t.click(-86, 0); t.ok((await t.toast()).includes('nie można'), 'stałego wlotu nie można usunąć');
+  }),
+  session(browser, 'znaki', async (t) => {
+    const { p } = t; await free(t);
+    await t.click(-110, 0); await t.click(60, 0); await p.keyboard.press('Enter'); await t.click(-20, -70); await t.click(-20, 60); await p.keyboard.press('Enter');
+    await p.keyboard.press('3'); await p.click('text=Turbinowe'); await t.click(-20, 0); t.ok(await t.ev(() => [...traffix.net.rings.values()][0]?.turbo), 'rondo turbinowe z panelu'); await t.shot('turbina');
+    await p.keyboard.press('6'); await p.click('.obiekty >> text=Zjazd'); await t.click(-90, 3); t.ok(await t.ev(() => traffix.net.props.size === 1), 'znak postawiony nad drogą');
+    await p.keyboard.press('1'); await t.ev(() => traffix.editor.select({ kind: 'prop', id: [...traffix.net.props.keys()][0] }));
+    await p.fill('#znaktekst', '{S7} Kielce'); await p.click('text=Bramownica'); await p.click('[aria-label="Tło: niebieski"]');
+    t.ok(await t.ev(() => { const s = [...traffix.net.props.values()][0].sign; return s.mount === 'bramownica' && s.boards[0].text === '{S7} Kielce' && s.boards[0].bg === '#0a4f9e'; }), 'treść, kolor i konstrukcja zmienione'); await t.shot('projekt');
+    await p.click('#side h3'); await p.evaluate(() => document.activeElement.blur()); await p.keyboard.press('Control+z'); t.ok(await t.ev(() => [...traffix.net.props.values()][0].sign.mount === 'wysiegnik'), 'cała edycja znaku cofa się jednym krokiem');
   }),
   session(browser, 'pliki', async (t) => {
     const { p } = t; await p.click('.tablica.niebieska'); await p.click('.glowny'); await p.click('text=Węzeł karo'); await p.waitForTimeout(300); const a = await t.n(); await p.click('text=Eksport do pliku'); const code = await p.inputValue('#kod'); await p.click('dialog > .rzad:last-child button'); await p.click('#top .wroc');

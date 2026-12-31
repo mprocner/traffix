@@ -20,6 +20,7 @@ export const COST = {
   /** mnożnik metra na nasypie */ bank: 1.8,
   signals: 0.6,
   ringBase: 0.5,
+  /** separatory i oznakowanie ronda turbinowego */ turbo: 0.3,
 };
 
 /** od tej wysokości droga biegnie na estakadzie, niżej na nasypie */

@@ -2,17 +2,19 @@ import * as THREE from 'three';
 import { ROADS } from '../core/catalog';
 import { alignment, heightProfile, normAngle, type Path } from '../core/curve';
 import { blockedProps, isBuilding, propDist } from '../core/footprint';
+import { SIGN_KIND, SIGN_TEMPLATES, signSpot, type SignDesign } from '../core/sign';
+import { turboMinR } from '../core/turbo';
 import type { DrawPoint, Network } from '../core/network';
 import type { Plot, Prop, RoadSpec, RoadType } from '../core/types';
 import { Geo, type V3 } from '../render/geo';
 import { propDef } from '../render/props';
 import type { World } from '../render/world';
 
-export type Tool = 'select' | 'road' | 'ring' | 'junction' | 'props' | 'bulldoze' | 'scale';
+export type Tool = 'select' | 'road' | 'ring' | 'junction' | 'props' | 'sign' | 'bulldoze' | 'scale';
 export interface Sel { kind: 'seg' | 'node' | 'ring' | 'prop'; id: number }
 export interface Limits { roads: RoadType[]; maxH: number; maxLanes: number; budget: number; plot: Plot }
 export interface Host {
-  world: World; net: Network; /** skrzyżowanie z ustawieniami (nie zwykły rozjazd) */ isCross(id: number): boolean; /** szerokość jezdni z chodnikami na lewo i prawo od osi */ sides(id: number): [number, number]; limits: Limits; locked: boolean;
+  world: World; net: Network; /** skrzyżowanie z ustawieniami (nie zwykły rozjazd) */ isCross(id: number): boolean; /** szerokość jezdni z chodnikami na lewo i prawo od osi */ sides(id: number): [number, number, ((s: number) => number)?]; limits: Limits; locked: boolean;
   /** Wykonuje zmianę; zwraca false, gdy została odrzucona (powód pokazuje sam). */
   commit(fn: (n: Network) => string | undefined): boolean;
   toast(msg: string): void; changed(): void; tip(html: { text: string; bad?: boolean } | null, x: number, y: number): void;
@@ -24,7 +26,7 @@ const C = { ok: [0.12, 0.45, 0.95] as V3, bad: [0.9, 0.12, 0.1] as V3, sel: [1, 
 export class Editor {
   tool: Tool = 'select'; sel: Sel | null = null;
   spec: RoadSpec = { type: 'ulica', f: 1, r: 1 }; height = 0; radius = 0;
-  ring = { r: 18, lanes: 1 }; prop = 'drzewo1'; propRot = 0;
+  ring = { r: 18, lanes: 1, turbo: false }; sign: SignDesign = structuredClone(SIGN_TEMPLATES[0][1]); prop = 'drzewo1'; propRot = 0;
   pts: DrawPoint[] = [];
   onScale?: (a: { x: number; z: number }, b: { x: number; z: number }) => void;
   private hover: Sel | null = null; private snap: Snap | null = null;
@@ -39,13 +41,13 @@ export class Editor {
     const el = host.world.renderer.domElement;
     el.addEventListener('pointerdown', (e) => this.onDown(e), true);
     el.addEventListener('pointermove', (e) => { this.ev = e; this.dirty = true; });
-    el.addEventListener('pointerleave', () => { this.ev = null; this.hover = null; this.host.tip(null, 0, 0); this.dirty = true; });
+    el.addEventListener('pointerleave', () => { this.ev = null; this.hover = null; this.host.world.boards.ghost(this.host.net, null); this.host.tip(null, 0, 0); this.dirty = true; });
     addEventListener('pointerup', (e) => this.onUp(e));
     el.addEventListener('dblclick', (e) => this.onDouble(e));
     el.addEventListener('contextmenu', (e) => e.preventDefault());
   }
 
-  setTool(t: Tool) { this.tool = t; this.pts = []; this.drag = null; this.hover = null; if (t !== 'select' && t !== 'junction') this.sel = null; this.host.tip(null, 0, 0); this.touch(); this.host.changed(); }
+  setTool(t: Tool) { this.tool = t; this.pts = []; this.drag = null; this.hover = null; this.host.world.boards.ghost(this.host.net, null); if (t !== 'select' && t !== 'junction') this.sel = null; this.host.tip(null, 0, 0); this.touch(); this.host.changed(); }
   select(s: Sel | null) { this.sel = s; this.touch(); this.host.changed(); }
   touch() { this.dirty = true; }
   setHeight(h: number) { this.height = Math.max(0, Math.min(this.host.limits.maxH, Math.round(h * 2) / 2)); this.touch(); this.host.changed(); }
@@ -125,7 +127,7 @@ export class Editor {
       for (const k of [g.a, g.b]) { const q = n.nodes.get(k)!; if (this.near(e, q.x, q.h, q.z) < 15) return this.dragNode(k); }
     } else if (s.kind === 'node') { const q = n.nodes.get(s.id); if (q && this.near(e, q.x, q.h, q.z) < 18) return this.dragNode(s.id); }
     else if (s.kind === 'ring') { const q = n.rings.get(s.id); if (q && this.near(e, q.x, q.h, q.z) < 24) return { what: 'ring', id: s.id, i: 0, h: q.h, moved: false }; }
-    else { const p = n.props.get(s.id); if (p && !p.locked && this.propAt(e)?.id === p.id) return { what: 'prop', id: s.id, i: 0, h: 0, moved: false }; }
+    else { const p = n.props.get(s.id); if (p && !p.locked && (p.sign ? this.host.world.pickSign(e) : this.propAt(e)?.id) === p.id) return { what: 'prop', id: s.id, i: 0, h: 0, moved: false }; }
     return null;
   }
   private dragNode(id: number): Editor['drag'] {
@@ -155,7 +157,9 @@ export class Editor {
       if (d.what === 'bend') { const r = n.updateSeg(d.id, (s) => { s.bends[d.i].x = x; s.bends[d.i].z = z; }, plot); return r.ok ? undefined : r.err; }
       if (d.what === 'node') { const r = n.moveNode(d.id, x, z, d.h, plot); return r.ok ? undefined : r.err; }
       if (d.what === 'ring') { const q = n.rings.get(d.id)!, l = [...n.segs.values()].find((s) => s.ring === d.id)!.f.length, r = n.setRing(d.id, x, z, q.h, q.r, l, plot); return r.ok ? undefined : r.err; }
-      const p = n.props.get(d.id)!; p.x = x; p.z = z; return undefined;
+      const p = n.props.get(d.id)!;
+      if (p.sign) { const q = signSpot(n, x, z, p.h ?? 0, p.sign.mount, this.host.world.boards.half(p.sign), p.rot); if (!q) return 'Bramownica i wysięgnik muszą stać nad drogą.'; Object.assign(p, q); return undefined; }
+      p.x = x; p.z = z; return undefined;
     });
     this.touch();
   }
@@ -176,9 +180,10 @@ export class Editor {
     } else if (this.tool === 'ring') {
       const c = this.ringAt(e); if (!c) return;
       const type = net.arms(c.node ?? -1)[0]?.type;
-      this.host.commit((n) => { const r = n.addRoundabout(c.x, c.z, c.h, this.ring.r, this.ring.lanes, limits.plot, type === 'krajowa' ? 'krajowa' : 'ulica'); return r.ok ? undefined : r.err; });
+      this.host.commit((n) => { const r = n.addRoundabout(c.x, c.z, c.h, this.ring.r, this.ring.lanes, limits.plot, type === 'krajowa' ? 'krajowa' : 'ulica', this.ring.turbo); return r.ok ? undefined : r.err; });
     } else if (this.tool === 'bulldoze') { const s = this.find(e, false); if (s) this.remove(s); }
     else if (this.tool === 'props') this.placeProp(e);
+    else if (this.tool === 'sign') { const q = this.signAt(e); if (!q) this.host.toast('Bramownicę i wysięgnik postaw na drodze.'); else if (!this.inPlot(q)) this.host.toast('Poza działką.'); else this.host.commit((n) => { const id = n.next++; n.props.set(id, { id, kind: SIGN_KIND, k: 0, ...q, sign: structuredClone(this.sign) }); return undefined; }); }
     else if (this.tool === 'scale') {
       const p = this.host.world.pick(e, 0); if (!p) return;
       this.pts.push({ ...p, h: 0 });
@@ -189,9 +194,16 @@ export class Editor {
 
   private ringAt(e: PointerEvent) { const n = this.nodeAt(e, 22, (h) => Math.abs(h - this.height) < 3); if (n && !n.locked) return { x: n.x, z: n.z, h: n.h, node: n.id }; const p = this.host.world.pick(e, this.height); return p && { ...p, h: this.height, node: undefined }; }
 
+  private inPlot(p: { x: number; z: number }) { const q = this.host.limits.plot; return p.x >= q.x0 && p.x <= q.x1 && p.z >= q.z0 && p.z <= q.z1; }
+  private signAt(e: PointerEvent) {
+    const w = this.host.world, s = this.segAt(e, undefined, 6), g = w.pick(e, s?.h ?? 0);
+    return g && signSpot(this.host.net, g.x, g.z, s?.h ?? 0, this.sign.mount, w.boards.half(this.sign), this.propRot);
+  }
+
   /** Rozpoznaje obiekt pod kursorem. */
   private find(e: PointerEvent, onlyNodes: boolean): Sel | null {
-    const n = this.host.net;
+    const n = this.host.net, sg = onlyNodes ? undefined : this.host.world.pickSign(e);
+    if (sg !== undefined && n.props.has(sg)) return { kind: 'prop', id: sg };
     for (const r of n.rings.values()) if (this.near(e, r.x, r.h, r.z) < 26) return { kind: 'ring', id: r.id };
     let b: Sel | null = null, bd = onlyNodes ? 60 : 18;
     for (const q of n.nodes.values()) {
@@ -229,6 +241,9 @@ export class Editor {
       return r.ok ? undefined : r.err;
     });
   }
+
+  /** Włącza lub wyłącza rondo turbinowe i pilnuje najmniejszych wymiarów. */
+  setTurbo(on: boolean) { const r = this.ring; r.turbo = on; if (on) { r.lanes = Math.max(2, r.lanes); r.r = Math.max(r.r, turboMinR(r.lanes) + 4); } this.touch(); this.host.changed(); }
 
   finish() {
     const pts = this.pts.slice(); this.pts = [];
@@ -275,8 +290,9 @@ export class Editor {
     else if (this.sel) this.showSel(geo);
     if (act && e && !this.down) {
       if (this.tool === 'road') tip = this.roadGhost(geo, e);
-      else if (this.tool === 'ring') { const c = this.ringAt(e); if (c) { const w = (ROADS.ulica.laneW * this.ring.lanes) / 2; this.annulus(geo, c, this.ring.r - w, this.ring.r + w, C.ok); tip = { text: `Rondo, promień ${this.ring.r} m` }; } }
+      else if (this.tool === 'ring') { const c = this.ringAt(e); if (c) { const w = (ROADS.ulica.laneW * this.ring.lanes) / 2; this.annulus(geo, c, this.ring.r - w, this.ring.r + w, C.ok); tip = { text: `Rondo${this.ring.turbo ? ' turbinowe' : ''}, promień ${this.ring.r} m` }; } }
       else if (this.tool === 'scale') { const p = this.host.world.pick(e, 0); if (p) { this.disc(geo, p.x, 0, p.z, C.sel, 6); if (this.pts[0]) this.strip(geo, [[this.pts[0].x, 0.2, this.pts[0].z], [p.x, 0.2, p.z]], 1, C.sel); } tip = { text: this.pts.length ? 'Kliknij drugi koniec odcinka' : 'Kliknij początek odcinka o znanej długości' }; }
+      else if (this.tool === 'sign') { const q = this.signAt(e); this.host.world.boards.ghost(net, q ? { id: 0, kind: SIGN_KIND, k: 0, ...q, sign: this.sign } : null); tip = q ? { text: this.sign.mount === 'slup' ? 'Kliknij, żeby postawić (R obraca)' : 'Kliknij, żeby postawić nad jezdnią' } : { text: 'Najedź na drogę', bad: true }; }
       else if (this.tool === 'props') { const p = this.host.world.pick(e, 0); if (p) this.annulus(geo, { ...p, h: 0 }, Math.max(0.4, propDef(this.prop)!.r - 0.5), propDef(this.prop)!.r + 0.2, C.ok); }
       else { this.hover = this.find(e, this.tool === 'junction'); if (this.hover) { this.highlight(geo, this.hover, this.tool === 'bulldoze' ? C.bad : C.line); if (this.tool === 'bulldoze') tip = { text: 'Kliknij, żeby usunąć', bad: true }; } }
       this.host.world.renderer.domElement.style.cursor = this.tool === 'select' ? (this.hover ? 'pointer' : 'grab') : 'crosshair';
@@ -332,10 +348,10 @@ export class Editor {
     else this.annulus(geo, { x, z, h: 0 }, 2, 3, C.ok);
   }
 
-  private along(geo: Geo, path: Path, h: (s: number) => number, width: number | [number, number], col: V3, frameOnly = false) {
-    const [wl, wr] = typeof width === 'number' ? [width, width] : width;
+  private along(geo: Geo, path: Path, h: (s: number) => number, width: number | [number, number, ((s: number) => number)?], col: V3, frameOnly = false) {
+    const [wl, wr, sh] = typeof width === 'number' ? [width, width] : width;
     const n = Math.max(2, Math.ceil(path.length / 3)), L: V3[] = [], R: V3[] = [], Li: V3[] = [], Ri: V3[] = [];
-    for (let i = 0; i <= n; i++) { const s = (path.length * i) / n, p = path.at(s), y = h(s) + 0.25, q = (o: number): V3 => [p.x - p.dz * o, y, p.z + p.dx * o]; L.push(q(-wl)); R.push(q(wr)); Li.push(q(-wl + 0.7)); Ri.push(q(wr - 0.7)); }
+    for (let i = 0; i <= n; i++) { const s = (path.length * i) / n, p = path.at(s), y = h(s) + 0.25, d = sh?.(s) ?? 0, q = (o: number): V3 => [p.x - p.dz * (o + d), y, p.z + p.dx * (o + d)]; L.push(q(-wl)); R.push(q(wr)); Li.push(q(-wl + 0.7)); Ri.push(q(wr - 0.7)); }
     for (let i = 0; i < n; i++) if (frameOnly) { geo.quadUp(L[i], Li[i], Li[i + 1], L[i + 1], col); geo.quadUp(R[i], Ri[i], Ri[i + 1], R[i + 1], col); } else geo.quadUp(L[i], R[i], R[i + 1], L[i + 1], col);
   }
   private strip(geo: Geo, p: V3[], w: number, col: V3) { for (let i = 0; i < p.length - 1; i++) { const [a, b] = [p[i], p[i + 1]], l = Math.hypot(b[0] - a[0], b[2] - a[2]) || 1, nx = (-(b[2] - a[2]) / l) * w, nz = ((b[0] - a[0]) / l) * w; geo.quadUp([a[0] - nx, a[1], a[2] - nz], [a[0] + nx, a[1], a[2] + nz], [b[0] + nx, b[1], b[2] + nz], [b[0] - nx, b[1], b[2] - nz], col); } }

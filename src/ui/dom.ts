@@ -28,6 +28,7 @@ export function icon(name: string, size = 24): SVGSVGElement {
 }
 const st = 'fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"';
 const ICONS: Record<string, string> = {
+  sign: `<g ${st}><path d="M4 21V5M20 21V5M4 6h16"/></g><path fill="currentColor" d="M6.500 7.500h11v7h-11z"/>`,
   select: '<path fill="currentColor" d="M6 3l13 9.2-5.8 1 3.3 6.3-2.6 1.4-3.3-6.4L6 18.6z"/>',
   road: `<path ${st} d="M7 21L10 3M17 21L14 3"/><path ${st} stroke-dasharray="2.5 3" d="M12 20V4"/>`,
   ring: `<path ${st} d="M18.5 9A7 7 0 0 0 6 8.4M5.500 15A7 7 0 0 0 18 15.600"/><path ${st} d="M5.600 4.500V8.700H9.800M18.400 19.500V15.300H14.200"/>`,

@@ -367,7 +367,7 @@ export class Sim {
       const tail = tgt.vehs[tgt.vehs.length - 1];
       if (tail) { const free = tail.s - tail.len + (tail.v > 4 ? tail.v * 2.5 : tail.v * 0.8); if (free < used + v.len + 1) return false; }
       else if (used > 0 && tgt.line.len < used + v.len) return false;
-      if (c.to.dir.seg.ring && !this.ringRoom(v, c)) return false;
+      if (c.to.dir.seg.ring && !c.to.dir.fixed && !this.ringRoom(v, c)) return false; // spirala zawsze wyprowadza na zjazd, więc nie może się zapętlić
     }
     const vt = Math.max(3, Math.min(c.v[c.v.length >> 1], v.spec.vmax)), a = v.spec.a, impatience = Math.max(0.3, 1 - v.wait / 25);
     // bez świateł kierowcy przepuszczają się z zapasem, zamiast wciskać się w sekundową lukę

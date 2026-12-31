@@ -1,3 +1,5 @@
+import type { SignDesign } from './sign';
+
 export type RoadType = 'ulica' | 'aleja' | 'krajowa' | 'lacznica' | 'ekspres';
 export type Sign = 'auto' | 'prio' | 'yield' | 'stop';
 export const L = 1, S = 2, R = 4;
@@ -13,6 +15,7 @@ export interface RNode {
   signals?: boolean; prog?: Program;
   /** promień wyokrąglenia narożników */ cr?: number;
   /** nazwa wlotu/wylotu na granicy działki */ portal?: string;
+  /** rondo turbinowe: tu zaczyna się nowy pas wewnętrzny (brak = dobór automatyczny) */ shift?: boolean;
   locked?: boolean;
 }
 
@@ -27,9 +30,9 @@ export interface Seg {
   locked?: boolean;
 }
 
-export interface Ring { id: number; x: number; z: number; h: number; r: number }
+export interface Ring { id: number; x: number; z: number; h: number; r: number; /** pasy spiralne z separatorami */ turbo?: boolean }
 
-export interface Prop { id: number; kind: string; x: number; z: number; rot: number; k: number; h?: number; locked?: boolean }
+export interface Prop { id: number; kind: string; x: number; z: number; rot: number; k: number; h?: number; locked?: boolean; /** znak zaprojektowany przez gracza */ sign?: SignDesign }
 
 export interface NetData { v: 1; next: number; nodes: RNode[]; segs: Seg[]; rings: Ring[]; props: Prop[] }
 

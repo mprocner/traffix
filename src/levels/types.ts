@@ -1,7 +1,7 @@
 import type { Network } from '../core/network';
 import type { Plot, RoadSpec, RoadType } from '../core/types';
 
-export type ToolId = 'select' | 'road' | 'ring' | 'junction' | 'signals' | 'signs' | 'lanes' | 'height' | 'props' | 'bulldoze';
+export type ToolId = 'select' | 'road' | 'ring' | 'turbo' | 'junction' | 'signals' | 'signs' | 'lanes' | 'height' | 'props' | 'bulldoze';
 
 export interface Portal { name: string; x: number; z: number; /** kierunek do środka działki */ dx: number; dz: number; spec: RoadSpec; h?: number; sign?: string }
 export interface Level {

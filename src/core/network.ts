@@ -1,4 +1,6 @@
 import { alignment, dist, heightProfile, intersections, Path, splitAlignment } from './curve';
+import { cleanSign } from './sign';
+import { turboMinR } from './turbo';
 import { BRIDGE_H, CLEARANCE, COST, MAX_GRADE, ROADS } from './catalog';
 import type { Bend, NetData, Plot, Prop, Ring, RNode, RoadSpec, Seg } from './types';
 
@@ -6,6 +8,8 @@ export interface DrawPoint { x: number; z: number; h: number; r?: number; /** pr
 export type Result = { ok: true; segs: number[] } | { ok: false; err: string };
 
 const fail = (err: string): Result => ({ ok: false, err });
+
+const turboError = (r: number, lanes: number) => (lanes < 2 ? 'Rondo turbinowe musi mieć co najmniej 2 pasy.' : r < turboMinR(lanes) ? `Rondo turbinowe z ${lanes} pasami musi mieć promień co najmniej ${turboMinR(lanes)} m.` : undefined);
 
 export class Network {
   nodes = new Map<number, RNode>();
@@ -21,7 +25,7 @@ export class Network {
     this.nodes = new Map(d.nodes.map((n) => [n.id, structuredClone(n)]));
     this.segs = new Map(d.segs.filter((s) => this.nodes.has(s.a) && this.nodes.has(s.b)).map((s) => [s.id, structuredClone(s)]));
     this.rings = new Map((d.rings ?? []).map((r) => [r.id, { ...r }]));
-    this.props = new Map((d.props ?? []).map((p) => [p.id, { ...p }]));
+    this.props = new Map((d.props ?? []).map((p) => [p.id, { ...p, ...(p.sign ? { sign: cleanSign(p.sign) } : {}) }]));
     const max = Math.max(0, ...this.nodes.keys(), ...this.segs.keys(), ...this.rings.keys(), ...this.props.keys());
     this.next = Math.max(d.next || 1, max + 1);
     this.geo.clear();
@@ -279,10 +283,11 @@ export class Network {
   }
 
   /** Rondo: pierścień jednokierunkowy przeciwnie do ruchu wskazówek zegara. Wycina drogi wewnątrz i łączy je z pierścieniem. */
-  addRoundabout(x: number, z: number, h: number, r: number, lanes: number, plot?: Plot, type: Seg['type'] = 'ulica'): Result {
+  addRoundabout(x: number, z: number, h: number, r: number, lanes: number, plot?: Plot, type: Seg['type'] = 'ulica', turbo = false): Result {
     const undo = this.toJSON();
     const revert = (err: string) => { this.load(undo); return fail(err); };
     const c = ROADS[type], m = r + (lanes * c.laneW) / 2 + 1;
+    const te = turbo ? turboError(r, lanes) : undefined; if (te) return revert(te);
     if (plot && (x - m < plot.x0 || x + m > plot.x1 || z - m < plot.z0 || z + m > plot.z1)) return revert('Rondo nie mieści się na działce.');
     if ([...this.rings.values()].some((o) => dist(o, { x, z }) < o.r + r + 6 && Math.abs(o.h - h) < CLEARANCE)) return revert('Za blisko innego ronda.');
     if ([...this.nodes.values()].some((n) => n.locked && dist(n, { x, z }) < r + 8)) return revert('Za blisko wlotu na działkę.');
@@ -328,7 +333,7 @@ export class Network {
       const parts = Math.ceil(gap / 2.1);
       for (let k = 1; k < parts; k++) { const a = p.a + (gap * k) / parts; full.push({ id: this.addNode(x + r * Math.cos(a), z + r * Math.sin(a), h).id, a }); }
     });
-    const ring: Ring = { id: this.next++, x, z, h, r };
+    const ring: Ring = { id: this.next++, x, z, h, r, turbo: turbo || undefined };
     this.rings.set(ring.id, ring);
     const segs: number[] = [];
     full.forEach((p, i) => {
@@ -341,10 +346,11 @@ export class Network {
   }
 
   /** Zmienia średnicę, położenie lub liczbę pasów ronda. */
-  setRing(id: number, x: number, z: number, h: number, r: number, lanes: number, plot?: Plot): Result {
+  setRing(id: number, x: number, z: number, h: number, r: number, lanes: number, plot?: Plot, turbo = this.rings.get(id)?.turbo ?? false): Result {
     const ring = this.rings.get(id);
     if (!ring) return fail('Tego ronda już nie ma.');
     const undo = this.toJSON();
+    const te = turbo ? turboError(r, lanes) : undefined; if (te) return fail(te);
     const old = { ...ring };
     const nodes = new Set<number>();
     for (const s of this.segs.values()) if (s.ring === id) { nodes.add(s.a); nodes.add(s.b); }
@@ -352,7 +358,7 @@ export class Network {
       const n = this.nodes.get(k)!, a = Math.atan2(n.z - old.z, n.x - old.x);
       n.x = x + r * Math.cos(a); n.z = z + r * Math.sin(a); n.h = h;
     }
-    Object.assign(ring, { x, z, h, r });
+    Object.assign(ring, { x, z, h, r, turbo: turbo || undefined });
     for (const s of this.segs.values()) if (s.ring === id) {
       const a = this.nodes.get(s.a)!, b = this.nodes.get(s.b)!;
       const aa = Math.atan2(a.z - z, a.x - x);
@@ -383,7 +389,7 @@ export class Network {
     let c = 0;
     for (const s of this.segs.values()) if (!s.locked) c += this.segCost(s);
     for (const n of this.nodes.values()) if (n.signals) c += COST.signals;
-    c += this.rings.size * COST.ringBase;
+    for (const r of this.rings.values()) c += COST.ringBase + (r.turbo ? COST.turbo : 0);
     return c;
   }
 }

@@ -45,7 +45,7 @@ export class RoadBuilder {
     const n = Math.ceil(g.len / 3);
     for (let i = 0; i <= n; i++) {
       const s = (g.len * i) / n, p = g.path.at(s), k = `${Math.floor(p.x / 16)},${Math.floor(p.z / 16)}`;
-      const q: Sample = { seg: g.seg.id, x: p.x, z: p.z, h: g.h(s), dx: p.dx, dz: p.dz, l: g.left + g.cls.sidewalk, r: g.right + g.cls.sidewalk };
+      const q: Sample = { seg: g.seg.id, x: p.x, z: p.z, h: g.h(s), dx: p.dx, dz: p.dz, l: g.left + g.cls.sidewalk - (g.shift?.(s) ?? 0), r: g.right + g.cls.sidewalk + (g.shift?.(s) ?? 0) };
       const a = this.grid.get(k); if (a) a.push(q); else this.grid.set(k, [q]);
     }
   }
@@ -68,6 +68,7 @@ export class RoadBuilder {
     for (let i = 0; i <= n; i++) { const s = s0 + ((s1 - s0) * i) / n, p = g.path.at(s); out.push({ s, x: p.x, z: p.z, h: g.h(s) + Y0, dx: p.dx, dz: p.dz }); }
     return out;
   }
+  private sh = (_s: number) => 0;
   private pt(f: Frame, lat: number, dy = 0): V3 { return [f.x - f.dz * lat, f.h + dy, f.z + f.dx * lat]; }
 
   private ribbon(geo: Geo, fr: Frame[], a: number | ((s: number) => number), b: number | ((s: number) => number), dy: number, col: V3) {
@@ -80,7 +81,8 @@ export class RoadBuilder {
 
   private segment(g: SegGeom) {
     const { seg, cls } = g, two = seg.r.length > 0, fr = this.frames(g, g.cutA, g.len - g.cutB);
-    this.ribbon(this.asphalt, fr, -g.left, g.right, 0, [1, 1, 1]);
+    const sh = (this.sh = g.shift ?? (() => 0));
+    this.ribbon(this.asphalt, fr, (s) => -g.left + sh(s), (s) => g.right + sh(s), 0, [1, 1, 1]);
     const flowA = this.b.nodes.get(seg.a)!.kind === 'flow', flowB = this.b.nodes.get(seg.b)!.kind === 'flow';
     // przedłużenie tej samej drogi za węzłem nie jest przeszkodą dla krawędzi
     const skip = new Set([seg.id]);
@@ -94,8 +96,9 @@ export class RoadBuilder {
     if (cls.sidewalk) for (const [e, sg] of [[g.right, 1], [-g.left, -1]] as const) {
       for (let i = 0; i < fr.length - 1; i++) {
         const p = fr[i], q = fr[i + 1];
-        if (!clear(p, e) || !clear(q, e)) continue;
-        this.walk(this.pt(p, e), this.pt(q, e), this.pt(p, e + sg * cls.sidewalk), this.pt(q, e + sg * cls.sidewalk));
+        const a = e + sh(p.s), b = e + sh(q.s);
+        if (!clear(p, a) || !clear(q, b)) continue;
+        this.walk(this.pt(p, a), this.pt(q, b), this.pt(p, a + sg * cls.sidewalk), this.pt(q, b + sg * cls.sidewalk));
       }
     }
     // pas rozdziału
@@ -118,11 +121,12 @@ export class RoadBuilder {
     // skarpy, przyczółki, balustrady
     for (const sg of [1, -1]) {
       const e = sg > 0 ? g.right + cls.sidewalk : -g.left - cls.sidewalk;
-      const pts = fr.map((f) => ({ p: this.pt(f, e), nx: -f.dz * sg, nz: f.dx * sg, ok: clear(f, e - sg * 0.3) }));
+      const pts = fr.map((f) => ({ p: this.pt(f, e + sh(f.s)), nx: -f.dz * sg, nz: f.dx * sg, ok: clear(f, e + sh(f.s) - sg * 0.3) }));
       this.edge(pts, seg.id, cls.sidewalk > 0);
     }
     this.under(fr, -g.left - cls.sidewalk, g.right + cls.sidewalk);
     this.pillars(g);
+    this.sh = () => 0;
   }
 
   private walk(a: V3, b: V3, c: V3, d: V3) {
@@ -182,7 +186,7 @@ export class RoadBuilder {
       const p = fr[i], q = fr[i + 1], hp = (p.h + q.h) / 2 - Y0;
       const hi = hp > BRIDGE_H;
       if (hi) { // spód płyty i dźwigary
-        const A = this.pt(p, a, -1.1), B = this.pt(p, b, -1.1), C = this.pt(q, b, -1.1), D = this.pt(q, a, -1.1);
+        const u = this.sh(p.s), v = this.sh(q.s), A = this.pt(p, a + u, -1.1), B = this.pt(p, b + u, -1.1), C = this.pt(q, b + v, -1.1), D = this.pt(q, a + v, -1.1);
         this.conc.quad(A, B, C, D, [0.5, 0.5, 0.48]); this.conc.quad(D, C, B, A, [0.5, 0.5, 0.48]);
       }
       const nx = fr[i + 2];
@@ -217,7 +221,7 @@ export class RoadBuilder {
   private line(g: SegGeom, s0: number, s1: number, lat: number, w: number, ok: (f: Frame, lat: number) => boolean, dash?: [number, number]) {
     const put = (a: number, b: number) => {
       const fr = this.frames(g, a, b, dash ? 2 : 3);
-      for (let i = 0; i < fr.length - 1; i++) if (ok(fr[i], lat) && ok(fr[i + 1], lat)) this.ribbon(this.marks, [fr[i], fr[i + 1]], lat - w / 2, lat + w / 2, 0.012, WHITE);
+      for (let i = 0; i < fr.length - 1; i++) if (ok(fr[i], lat) && ok(fr[i + 1], lat)) this.ribbon(this.marks, [fr[i], fr[i + 1]], (s) => lat - w / 2 + this.sh(s), (s) => lat + w / 2 + this.sh(s), 0.012, WHITE);
     };
     if (s1 - s0 < 0.5) return;
     if (!dash) return put(s0, s1);
@@ -233,6 +237,11 @@ export class RoadBuilder {
       const n = rev ? seg.r.length : seg.f.length;
       for (let i = 1; i < n; i++) {
         const lat = (laneOffset(seg, rev, i - 1) + laneOffset(seg, rev, i)) / 2;
+        if (this.b.dirs.get(seg.id * 2)?.fixed) { // separator ronda turbinowego
+          for (const o of [-0.24, 0.24]) this.line(g, s0, s1, lat + o, 0.1, all);
+          for (let k = 0; k < _fr.length - 1; k++) { const p = _fr[k], q = _fr[k + 1], a = lat + this.sh(p.s), b = lat + this.sh(q.s); this.conc.quadUp(this.pt(p, a - 0.13, 0.1), this.pt(p, a + 0.13, 0.1), this.pt(q, b + 0.13, 0.1), this.pt(q, b - 0.13, 0.1), [0.86, 0.85, 0.8]); for (const e of [-0.13, 0.13]) this.wall(this.pt(p, a + e, 0.1), this.pt(q, b + e, 0.1), 0.1, CURB); }
+          continue;
+        }
         // linia ciągła przy dojeździe do skrzyżowania
         const a = rev ? s0 + kA : s0, b = rev ? s1 : s1 - kB;
         this.line(g, a, b, lat, w, all, dash);
@@ -257,14 +266,15 @@ export class RoadBuilder {
         else if (first.level === 0) for (let q = lo + 0.3; q < hi; q += 0.85) this.poly(g, back(0.1), rev, q, [[0, -0.28], [0, 0.28], [-0.6, 0]]);
       }
       const need = dir.lanes.length > 1 || dir.lanes.some((l) => l.mask);
-      const multi = new Set(conns.map((c) => c.turn)).size > 1;
-      if (need && multi && len > 12) for (const l of dir.lanes) for (const d of len > 60 ? [7, 34] : [Math.min(7, len / 2)]) this.arrow(g, back(d), rev, laneOffset(seg, rev, l.idx), l.turns);
+      const multi = new Set(conns.map((c) => c.turn)).size > 1 || (dir.lanes.length > 1 && dir.lanes.some((l) => l.guide));
+      if (need && multi && len > 12) for (const l of dir.lanes) for (const d of len > 60 ? [7, 34] : [Math.min(7, len / 2)]) this.arrow(g, back(d), rev, laneOffset(seg, rev, l.idx), l.guide || l.turns);
     }
   }
 
   /** Wielokąt w układzie pasa: [wzdłuż jazdy, w prawo]. */
   private poly(g: SegGeom, s: number, rev: boolean, lat: number, pts: [number, number][]) {
     const p = g.path.at(s), h = g.h(s) + Y0 + 0.013, sg = rev ? -1 : 1, dx = p.dx * sg, dz = p.dz * sg;
+    lat += this.sh(s);
     const base: [number, number] = [p.x - p.dz * lat, p.z + p.dx * lat];
     const q = pts.map(([a, b]): V3 => [base[0] + dx * a - dz * b, h, base[1] + dz * a + dx * b]);
     for (let i = 1; i < q.length - 1; i++) this.marks.up(q[0], q[i], q[i + 1], WHITE);
@@ -297,7 +307,7 @@ export class RoadBuilder {
     for (let i = 0; i < n; i++) {
       const a = E[i], b = E[(i + 1) % n], A = nb.arms[i], B = nb.arms[(i + 1) % n];
       this.asphalt.up(c, a.l, a.r, [1, 1, 1]);
-      const cur = this.corner(a.r, a.f, b.l, b.f);
+      const cur = A.seg.ring && A.seg.ring === B.seg.ring ? this.blend(a.r, a.f, b.l, b.f) : this.corner(a.r, a.f, b.l, b.f);
       for (let k = 0; k < cur.length - 1; k++) this.asphalt.up(c, cur[k], cur[k + 1], [1, 1, 1]);
       const swA = ROADS[A.seg.type].sidewalk, swB = ROADS[B.seg.type].sidewalk, ang = normAngle(B.ang - A.ang);
       const pts = cur.map((p, k) => {
@@ -320,6 +330,12 @@ export class RoadBuilder {
     if (nb.node.h > BRIDGE_H + 0.6 && !this.onRoad(nb.node.x, nb.node.z, -1, 1, (q) => q < nb.node.h - 3)) this.conc.cyl(nb.node.x, 0, nb.node.h - 1, nb.node.z, 1.1, 16, CONC);
   }
 
+  /** Łagodna krawędź wyspy ronda, także przy skoku o szerokość pasa w rondzie turbinowym. */
+  private blend(p: V3, pf: Frame, q: V3, qf: Frame): V3[] {
+    const k = Math.hypot(q[0] - p[0], q[2] - p[2]) / 3, n = 8, out: V3[] = [];
+    for (let i = 0; i <= n; i++) { const t = i / n, m = 1 - t, a = m * m * m, b = 3 * m * m * t, c = 3 * m * t * t, d = t * t * t; out.push([a * p[0] + b * (p[0] - pf.dx * k) + c * (q[0] - qf.dx * k) + d * q[0], p[1] + (q[1] - p[1]) * t, a * p[2] + b * (p[2] - pf.dz * k) + c * (q[2] - qf.dz * k) + d * q[2]]); }
+    return out;
+  }
   private corner(p: V3, pf: Frame, q: V3, qf: Frame): V3[] {
     // przecięcie krawędzi przedłużonych do środka
     const dx = q[0] - p[0], dz = q[2] - p[2], d1x = -pf.dx, d1z = -pf.dz, d2x = -qf.dx, d2z = -qf.dz;

@@ -4,6 +4,7 @@ import type { Built } from '../core/build';
 import type { Network } from '../core/network';
 import type { Plot, Prop } from '../core/types';
 import type { Sim } from '../sim/sim';
+import { BoardLayer } from './boards';
 import { makeSky } from './env';
 import { HeatLayer } from './heat';
 import { Geo, noiseTexture, type V3 } from './geo';
@@ -32,7 +33,7 @@ export class World {
   readonly controls: MapControls;
   readonly overlay = new THREE.Group();
   readonly vehicles: VehicleLayer;
-  readonly props: PropLayer;
+  readonly props: PropLayer; readonly boards: BoardLayer;
   private sun = new THREE.DirectionalLight(0xfff0d6, 3.1);
   private mats = new RoadMaterials();
   private roads?: THREE.Group; private signs?: SignLayer;
@@ -54,7 +55,7 @@ export class World {
     this.sun.userData.dir = sd.normalize();
     const g = new THREE.PlaneGeometry(9000, 9000, 90, 90), t = noiseTexture(512, [122, 146, 84], 26, 140, 5); t.repeat.set(9000 / 42, 9000 / 42);
     const ground = new THREE.Mesh(g, groundMat(t)); ground.rotation.x = -Math.PI / 2; ground.position.y = -0.06; ground.receiveShadow = true; this.scene.add(ground);
-    this.props = new PropLayer(models); this.vehicles = new VehicleLayer(models);
+    this.props = new PropLayer(models); this.vehicles = new VehicleLayer(models); this.boards = new BoardLayer(this.scene);
     this.scene.add(this.surround, this.plotG, this.props.group, this.vehicles.group, this.overlay);
     this.controls = new MapControls(this.camera, r.domElement);
     Object.assign(this.controls, { enableDamping: true, dampingFactor: 0.12, maxPolarAngle: 1.5, minDistance: 12, maxDistance: 1500, zoomToCursor: true, zoomSpeed: 1.4, panSpeed: 1.1 });
@@ -130,6 +131,7 @@ export class World {
     }
     const key = JSON.stringify(ext.map((e) => [Math.round(e.x), Math.round(e.z)]));
     if (key !== this.lastExt) { this.lastExt = key; this.clearTrees(ext); }
+    this.boards.set(net);
     this.roads = new RoadBuilder(built, ext).build(this.mats); this.signs = new SignLayer(built);
     this.scene.add(this.roads, this.signs.group);
     this.props.set(net.props.values());
@@ -145,6 +147,8 @@ export class World {
   }
 
   /** Punkt na płaszczyźnie wysokości h pod kursorem. */
+  /** Własny znak pod kursorem. */
+  pickSign(ev: { clientX: number; clientY: number }): number | undefined { return this.pick(ev, 0) || this.ray.ray.direction.y ? this.boards.pick(this.ray) : undefined; }
   pick(ev: { clientX: number; clientY: number }, h: number): { x: number; z: number } | undefined {
     const r = this.renderer.domElement.getBoundingClientRect();
     this.ray.setFromCamera(new THREE.Vector2(((ev.clientX - r.left) / r.width) * 2 - 1, -((ev.clientY - r.top) / r.height) * 2 + 1), this.camera);

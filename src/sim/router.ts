@@ -54,7 +54,8 @@ export class Router {
       if (b < 0 || dirs.length > 300) return undefined;
       dirs.push(b); k = b;
     }
-    return this.info(dirs);
+    const r = this.info(dirs);
+    return r.cost[0].some(Number.isFinite) ? r : undefined; // pas za separatorem może nie prowadzić do celu
   }
 
   fromNode(node: number, dest: number): Route | undefined {
@@ -77,7 +78,7 @@ export class Router {
         return m;
       });
       cont[i] = c;
-      cost[i] = c.map((_, l) => Math.min(...c.map((v, j) => v + Math.abs(l - j))));
+      cost[i] = d.fixed ? c : c.map((_, l) => Math.min(...c.map((v, j) => v + Math.abs(l - j))));
     }
     const r = { dirs, cont, cost };
     if (this.cache.size > 4000) this.cache.clear();

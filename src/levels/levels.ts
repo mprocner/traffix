@@ -8,7 +8,7 @@ const side = (s: 'W' | 'E' | 'N' | 'S', pl: { x0: number; z0: number; x1: number
   s === 'W' ? { name, x: pl.x0, z: at, dx: 1, dz: 0, spec: sp } : s === 'E' ? { name, x: pl.x1, z: at, dx: -1, dz: 0, spec: sp } : s === 'N' ? { name, x: at, z: pl.z0, dx: 0, dz: 1, spec: sp } : { name, x: at, z: pl.z1, dx: 0, dz: -1, spec: sp };
 const box = (w: number, h: number) => ({ x0: -w / 2, z0: -h / 2, x1: w / 2, z1: h / 2 });
 const BASE: ToolId[] = ['select', 'road', 'bulldoze', 'props'];
-const T2: ToolId[] = [...BASE, 'junction', 'signs'], T3: ToolId[] = [...T2, 'ring'], T4: ToolId[] = [...T3, 'signals', 'lanes'], T8: ToolId[] = [...T4, 'height'];
+const T2: ToolId[] = [...BASE, 'junction', 'signs'], T3: ToolId[] = [...T2, 'ring'], T4: ToolId[] = [...T3, 'signals', 'lanes'], T6: ToolId[] = [...T4, 'turbo'], T8: ToolId[] = [...T6, 'height'];
 const town = (w: number, h: number): Level['props'] => [
   ['kamienica', -w * 0.36, -h * 0.36, 0], ['kamienica', -w * 0.36 + 24, -h * 0.36, 0], ['dom', w * 0.34, -h * 0.34, 0.2], ['dom', w * 0.34, h * 0.36, 0], ['dom', w * 0.22, h * 0.38, 0], ['blok5', -w * 0.33, h * 0.38, 0],
   ['drzewo1', -w * 0.2, -h * 0.4], ['drzewo2', w * 0.2, -h * 0.4], ['drzewo1', w * 0.42, -h * 0.2], ['brzoza', -w * 0.44, h * 0.2], ['drzewo2', w * 0.44, h * 0.22], ['brzoza', -w * 0.18, h * 0.42],
@@ -76,11 +76,11 @@ export const LEVELS: Level[] = [
   },
   {
     id: 'piec', name: 'Pięć wlotów', brief: 'Pięć ulic w jednym miejscu. Światła miałyby pięć faz, więc trzeba znaleźć coś lepszego.',
-    tips: ['Rondo może mieć dwa pasy. Wloty też.', 'Wewnętrzny pas służy do dalszych zjazdów.'],
+    tips: ['Rondo może mieć dwa pasy. Wloty też.', 'Wewnętrzny pas służy do dalszych zjazdów.', 'Rondo turbinowe rozdziela pasy separatorami. Wybierasz je przełącznikiem w panelu ronda.'],
     plot: p5, budget: 14.5, need: 2880, fast: 3000, thrift: 12.3, heavy: 0.05,
     portals: [side('W', p5, 0, 'Zamek', ul2), side('E', p5, -40, 'Port', ul2), side('N', p5, -50, 'Wzgórze', ul), side('S', p5, -50, 'Młyn', ul), side('S', p5, 90, 'Mosty', ul2)],
     demand: [['Zamek', 'Port', 460], ['Port', 'Zamek', 460], ['Zamek', 'Mosty', 340], ['Mosty', 'Zamek', 340], ['Port', 'Mosty', 170], ['Mosty', 'Port', 170], ['Wzgórze', 'Młyn', 130], ['Młyn', 'Wzgórze', 130], ['Wzgórze', 'Mosty', 150], ['Mosty', 'Wzgórze', 150], ['Zamek', 'Wzgórze', 100], ['Wzgórze', 'Zamek', 100], ['Młyn', 'Port', 110], ['Port', 'Młyn', 110], ['Port', 'Wzgórze', 80], ['Zamek', 'Młyn', 80]],
-    roads: ['ulica', 'aleja'], tools: T4, maxH: 0, maxLanes: 5, unlocks: 'Rondo dwupasowe',
+    roads: ['ulica', 'aleja'], tools: T6, maxH: 0, maxLanes: 5, unlocks: 'Rondo dwupasowe i turbinowe',
     props: [['kosciol', 110, -115, 0], ['kamienica', -120, -100, 0], ['kamienica', -96, -100, 0], ['blok5', -125, 100, 0], ['dom', 20, 125, 0], ['drzewo1', 40, -120], ['drzewo2', 60, -125], ['drzewo1', -20, 120], ['brzoza', 140, 60]],
     solve: (n, at) => {
       for (const k of ['Zamek', 'Port', 'Mosty']) road(n, ul2, P(at(k).x, at(k).z), P(0, 0));
@@ -94,7 +94,7 @@ export const LEVELS: Level[] = [
     plot: p7, budget: 26, need: 4000, fast: 4180, thrift: 21.5, heavy: 0.06,
     portals: [side('W', p7, 0, 'Zachód', al), side('E', p7, 0, 'Wschód', al), side('N', p7, -90, 'Ogrody', ul), side('S', p7, -90, 'Browar', ul), side('N', p7, 90, 'Kopiec', ul), side('S', p7, 90, 'Zalew', ul)],
     demand: [['Zachód', 'Wschód', 1240], ['Wschód', 'Zachód', 1170], ['Ogrody', 'Browar', 220], ['Browar', 'Ogrody', 220], ['Kopiec', 'Zalew', 220], ['Zalew', 'Kopiec', 220], ['Zachód', 'Ogrody', 150], ['Zachód', 'Zalew', 160], ['Wschód', 'Kopiec', 150], ['Wschód', 'Browar', 160], ['Ogrody', 'Wschód', 160], ['Browar', 'Zachód', 140], ['Kopiec', 'Zachód', 160], ['Zalew', 'Wschód', 140]],
-    roads: ['ulica', 'aleja'], tools: T4, maxH: 0, maxLanes: 5, unlocks: 'Koordynacja świateł', props: [['blok5', 0, -90, 0], ['blok5', 0, 95, 0], ['kamienica', -180, -80, 0], ['kamienica', 180, 80, 0], ['market', -170, 90, 0], ['stacja', 180, -80, 0], ['drzewo1', -40, -60], ['drzewo1', 40, -60], ['drzewo2', -40, 60], ['drzewo2', 40, 60]],
+    roads: ['ulica', 'aleja'], tools: T6, maxH: 0, maxLanes: 5, unlocks: 'Koordynacja świateł', props: [['blok5', 0, -90, 0], ['blok5', 0, 95, 0], ['kamienica', -180, -80, 0], ['kamienica', 180, 80, 0], ['market', -170, 90, 0], ['stacja', 180, -80, 0], ['drzewo1', -40, -60], ['drzewo1', 40, -60], ['drzewo2', -40, 60], ['drzewo2', 40, 60]],
     solve: (n, at) => {
       road(n, spec('aleja', 3, 3), P(at('Zachód').x, 0), P(-90, 0)); road(n, spec('aleja', 3, 3), P(-90, 0), P(90, 0)); road(n, spec('aleja', 3, 3), P(90, 0), P(at('Wschód').x, 0));
       for (const [a, b, x] of [['Ogrody', 'Browar', -90], ['Kopiec', 'Zalew', 90]] as const) {
