@@ -1,3 +1,4 @@
+import { srcId } from './aux';
 import type { NodeB } from './build';
 import { normAngle } from './curve';
 import { L, type Phase, type Program } from './types';
@@ -16,7 +17,7 @@ export function defaultProgram(nb: NodeB, key: string): Program {
     const own = grp.filter((g) => g.inDir!.lanes.some((l) => l.turns === L) && g.inDir!.lanes.some((l) => l.turns !== L));
     const mvAll = grp.flatMap((g) => keys(g.seg.id));
     if (mate && own.length) {
-      const isL = (k: string) => k.endsWith(`:${L}`), ownL = (k: string) => isL(k) && own.some((g) => k === `${g.seg.id}:${L}`);
+      const isL = (k: string) => k.endsWith(`:${L}`), ownL = (k: string) => isL(k) && own.some((g) => k === `${srcId(g.seg)}:${L}`);
       phases.push({ g: 24, mv: mvAll.filter((k) => !ownL(k)) }, { g: 10, mv: mvAll.filter(ownL) });
     } else phases.push({ g: 20, mv: mvAll });
   }

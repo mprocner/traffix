@@ -28,6 +28,8 @@ export interface Seg {
   /** ograniczenie prędkości km/h, 0 = domyślne */ v: number;
   ring?: number;
   locked?: boolean;
+  /** łącznica: długość pasa wyłączania lub włączania na drodze głównej przy końcu a / b, w metrach */ auxA?: number; auxB?: number;
+  /** tylko w sieci do obliczeń: odcinek narysowany przez gracza i liczba pasów dodatkowych w każdym kierunku */ src?: number; auxF?: number; auxR?: number;
 }
 
 export interface Ring { id: number; x: number; z: number; h: number; r: number; /** pasy spiralne z separatorami */ turbo?: boolean }

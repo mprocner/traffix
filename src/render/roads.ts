@@ -242,6 +242,7 @@ export class RoadBuilder {
           for (let k = 0; k < _fr.length - 1; k++) { const p = _fr[k], q = _fr[k + 1], a = lat + this.sh(p.s), b = lat + this.sh(q.s); this.conc.quadUp(this.pt(p, a - 0.13, 0.1), this.pt(p, a + 0.13, 0.1), this.pt(q, b + 0.13, 0.1), this.pt(q, b - 0.13, 0.1), [0.86, 0.85, 0.8]); for (const e of [-0.13, 0.13]) this.wall(this.pt(p, a + e, 0.1), this.pt(q, b + e, 0.1), 0.1, CURB); }
           continue;
         }
+        if (i === n - ((rev ? seg.auxR : seg.auxF) ?? 0)) { this.line(g, s0, s1, lat, 0.26, all, [2, 2]); continue; } // szeroka linia przy pasie włączania i wyłączania
         // linia ciągła przy dojeździe do skrzyżowania
         const a = rev ? s0 + kA : s0, b = rev ? s1 : s1 - kB;
         this.line(g, a, b, lat, w, all, dash);
@@ -267,6 +268,7 @@ export class RoadBuilder {
       }
       const need = dir.lanes.length > 1 || dir.lanes.some((l) => l.mask);
       const multi = new Set(conns.map((c) => c.turn)).size > 1 || (dir.lanes.length > 1 && dir.lanes.some((l) => l.guide));
+      for (const l of dir.lanes) if (l.conns[0]?.drop) for (const d of [4, 34, 64]) if (d < len - 20) this.leave(g, back(d), rev, laneOffset(seg, rev, l.idx));
       if (need && multi && len > 12) for (const l of dir.lanes) for (const d of len > 60 ? [7, 34] : [Math.min(7, len / 2)]) this.arrow(g, back(d), rev, laneOffset(seg, rev, l.idx), l.guide || l.turns);
     }
   }
@@ -278,6 +280,12 @@ export class RoadBuilder {
     const base: [number, number] = [p.x - p.dz * lat, p.z + p.dx * lat];
     const q = pts.map(([a, b]): V3 => [base[0] + dx * a - dz * b, h, base[1] + dz * a + dx * b]);
     for (let i = 1; i < q.length - 1; i++) this.marks.up(q[0], q[i], q[i + 1], WHITE);
+  }
+
+  /** Strzałka naprowadzająca: pas się kończy, zjedź w lewo. */
+  private leave(g: SegGeom, s: number, rev: boolean, lat: number) {
+    this.poly(g, s, rev, lat, [[-3, 0.6], [-2.9, 0.78], [1.3, -0.22], [1.2, -0.42]]);
+    this.poly(g, s, rev, lat, [[1.65, 0.25], [0.9, -0.95], [3, -0.95]]);
   }
 
   private arrow(g: SegGeom, s: number, rev: boolean, lat: number, mask: number) {
@@ -351,8 +359,8 @@ export class RoadBuilder {
   private flowNode(nb: NodeB) {
     const [p, q] = nb.main!, P = this.armEnd(p), Q = this.armEnd(q), ids = new Set(nb.arms.map((a) => a.seg.id));
     const link = (A: typeof P, B: typeof P, a: Arm, b: Arm, main: boolean) => {
-      const m = 5, prof: { c: Frame; wl: number; wr: number }[] = [];
-      const dd = Math.hypot(B.f.x - A.f.x, B.f.z - A.f.z), k = dd / 3;
+      const prof: { c: Frame; wl: number; wr: number }[] = [];
+      const dd = Math.hypot(B.f.x - A.f.x, B.f.z - A.f.z), k = dd / 3, m = Math.max(5, Math.ceil(dd / 4));
       for (let i = 0; i <= m; i++) {
         const t = i / m, u = 1 - t, b0 = u * u * u, b1 = 3 * u * u * t, b2 = 3 * u * t * t, b3 = t * t * t;
         const x = b0 * A.f.x + b1 * (A.f.x - A.f.dx * k) + b2 * (B.f.x - B.f.dx * k) + b3 * B.f.x, z = b0 * A.f.z + b1 * (A.f.z - A.f.dz * k) + b2 * (B.f.z - B.f.dz * k) + b3 * B.f.z;

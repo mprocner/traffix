@@ -120,11 +120,11 @@ export const LEVELS: Level[] = [
   },
   {
     id: 'karo', name: 'Węzeł karo', brief: 'Droga ekspresowa nie może mieć świateł ani lewoskrętów. Podłącz do niej miasto czterema łącznicami.',
-    tips: ['Łącznica jest jednokierunkowa i dołącza do ekspresówki zawsze z prawej strony.', 'Pas włączania: tuż za wjazdem narysuj odcinek ekspresówki z dodatkowym pasem.', 'Tam, gdzie łącznice dochodzą do alei, postaw światła albo ronda.'],
+    tips: ['Łącznica jest jednokierunkowa i dołącza do ekspresówki zawsze z prawej strony.', 'Łącznica od razu dostaje pas włączania i wyłączania. Kliknij ją, żeby zmienić długość albo zrezygnować z pasa i oszczędzić.', 'Tam, gdzie łącznice dochodzą do alei, postaw światła albo ronda.'],
     plot: p9, budget: 118, need: 5900, fast: 6450, thrift: 100, heavy: 0.1,
     portals: [side('W', p9, 0, 'Berlin', ex), side('E', p9, 0, 'Poznań', ex), side('N', p9, 0, 'Miasto Północ', al), side('S', p9, 0, 'Miasto Południe', al)],
     demand: [['Berlin', 'Poznań', 1800], ['Poznań', 'Berlin', 1800], ['Miasto Północ', 'Miasto Południe', 500], ['Miasto Południe', 'Miasto Północ', 500], ['Berlin', 'Miasto Południe', 290], ['Miasto Południe', 'Berlin', 280], ['Poznań', 'Miasto Południe', 240], ['Miasto Południe', 'Poznań', 240], ['Berlin', 'Miasto Północ', 190], ['Miasto Północ', 'Berlin', 240], ['Poznań', 'Miasto Północ', 240], ['Miasto Północ', 'Poznań', 190]],
-    roads: ['ulica', 'aleja', 'krajowa', 'lacznica', 'ekspres'], tools: T8, maxH: 8, maxLanes: 5, unlocks: 'Droga ekspresowa i łącznice', props: [['hala', -250, -150, 0], ['market', 250, 150, 0], ['blok5', -230, 160, 0], ['blok5', -180, 160, 0], ['drzewo1', 150, -160], ['swierk', 170, -150], ['swierk', 190, -165], ['swierk', 210, -150]],
+    roads: ['ulica', 'aleja', 'krajowa', 'lacznica', 'ekspres'], tools: T8, maxH: 8, maxLanes: 5, unlocks: 'Droga ekspresowa, łącznice, pasy włączania i wyłączania', props: [['hala', -250, -150, 0], ['market', 250, 150, 0], ['blok5', -230, 160, 0], ['blok5', -180, 160, 0], ['drzewo1', 150, -160], ['swierk', 170, -150], ['swierk', 190, -165], ['swierk', 210, -150]],
     solve: (n, at) => diamond(n, at, ['Berlin', 'Poznań', 'Miasto Północ', 'Miasto Południe']),
   },
   {

@@ -60,7 +60,8 @@ export class SignLayer {
     for (const d of b.dirs.values()) {
       const nb = b.nodes.get(d.to)!, conns = nb.conns.filter((c) => c.from.dir === d), cls = ROADS[d.seg.type], walk = cls.sidewalk > 0;
       const side = walk ? 0.5 : 0.9;
-      if (d.seg.v && !d.seg.ring && d.len > 14) { const p = place(d, Math.max(2, d.len - 10), side); poles.cyl(p.x, p.y, p.y + 2.9, p.z, 0.04, 8, POLE); plate(String(d.seg.v), p, 2.5, 0.42); }
+      const cont = d.seg.src !== undefined && b.nodes.get(d.from)!.arms.length === 2 && b.nodes.get(d.from)!.arms.every((a) => a.seg.src === d.seg.src); // dalsza część tej samej drogi
+      if (d.seg.v && !cont && !d.seg.ring && d.len > 14) { const p = place(d, Math.max(2, d.len - 10), side); poles.cyl(p.x, p.y, p.y + 2.9, p.z, 0.04, 8, POLE); plate(String(d.seg.v), p, 2.5, 0.42); }
       if (!conns.length || d.seg.ring) continue;
       if (nb.node.signals && conns[0].signal) { this.mast(d, conns, nb.node.id, place(d, -0.6, side + 0.2), poles, lampM); continue; }
       if (nb.kind !== 'cross') { if (conns[0].level === 0) { const p = place(d, 1, side); poles.cyl(p.x, p.y, p.y + 2.8, p.z, 0.04, 8, POLE); plate('yield', p, 2.45, 0.45); } continue; }

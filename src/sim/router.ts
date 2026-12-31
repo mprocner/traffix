@@ -74,7 +74,7 @@ export class Router {
       const c = d.lanes.map((l) => {
         if (i === dirs.length - 1) return 0;
         let m = Infinity;
-        for (const q of l.conns) if (q.to.dir.key === dirs[i + 1]) m = Math.min(m, cost[i + 1][q.to.idx]);
+        for (const q of l.conns) if (q.to.dir.key === dirs[i + 1]) m = Math.min(m, cost[i + 1][q.to.idx] + (q.drop ? 3 : 0));
         return m;
       });
       cont[i] = c;

@@ -1,3 +1,4 @@
+import { expand, srcId } from './aux';
 import type { Network } from './network';
 import type { Prop } from './types';
 
@@ -19,9 +20,10 @@ export const isBuilding = (kind: string) => (SIZE[kind]?.[2] ?? 0) > 5;
 export function blockedProps(net: Network, segs?: Iterable<number>): Prop[] {
   const out = new Set<Prop>(), props = [...net.props.values()].filter((p) => !p.sign || p.sign.mount === 'slup');
   if (!props.length) return [];
-  for (const id of segs ?? net.segs.keys()) {
-    const s = net.segs.get(id); if (!s) continue;
-    const g = net.geom(s), hw = net.halfWidth(s), len = g.path.length, n = Math.max(1, Math.ceil(len / 3));
+  const v = expand(net), only = segs && new Set(segs);
+  for (const s of v.segs.values()) {
+    if (only && !only.has(srcId(s))) continue;
+    const g = v.geom(s), hw = v.halfWidth(s), len = g.path.length, n = Math.max(1, Math.ceil(len / 3));
     for (let i = 0; i <= n; i++) {
       const d = (len * i) / n, q = g.path.at(d), h = g.h(d);
       for (const p of props) if (!out.has(p) && Math.abs(p.x - q.x) < 45 && Math.abs(p.z - q.z) < 45 && h < (HEIGHT[p.kind] ?? 40) + 1.5 && h - (p.h ?? 0) > -3 && propDist(p, q.x, q.z) < hw) out.add(p);

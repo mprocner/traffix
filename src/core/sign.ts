@@ -1,3 +1,4 @@
+import { auxSpans, type Span } from './aux';
 import { ROADS } from './catalog';
 import type { Network } from './network';
 import type { Prop, Seg } from './types';
@@ -45,15 +46,17 @@ export function carriage(seg: Seg, rev: boolean): [number, number] {
   const side = (k: number) => c.median / 2 + k * c.laneW + c.shoulder;
   return [c.median >= 1.5 ? 0 : -side(o), side(n)];
 }
+/** Szerokość pasów włączania i wyłączania w tym miejscu, z zapasem na klin. */
+const extra = (aux: Map<number, Span[]>, seg: Seg, rev: boolean, s: number) => Math.max(0, ...(aux.get(seg.id * 2 + (rev ? 1 : 0)) ?? []).filter((q) => s > q.a - 26 && s < q.b + 26).map((q) => q.n)) * ROADS[seg.type].laneW;
 /** Droga, nad którą wisi znak: ta sama wysokość i ten sam kierunek jazdy. */
 export function signRoad(net: Network, p: { x: number; z: number; h?: number; rot: number }, tol = 3): SignRoad | undefined {
-  let best: SignRoad | undefined, bd = tol;
+  let best: SignRoad | undefined, bd = tol; const aux = auxSpans(net);
   for (const seg of net.segs.values()) {
     if (seg.ring) continue;
     const g = net.geom(seg), q = g.path.project(p.x, p.z); if (q.d >= bd || Math.abs(g.h(q.s) - (p.h ?? 0)) > 2.5) continue;
     const at = g.path.at(q.s), c = at.dx * Math.cos(p.rot) + at.dz * Math.sin(p.rot), rev = c < 0;
     if (Math.abs(c) < 0.6 || !(rev ? seg.r : seg.f).length) continue;
-    const [lo, hi] = carriage(seg, rev); bd = q.d; best = { seg, rev, s: q.s, lo, hi };
+    const [lo, hi] = carriage(seg, rev); bd = q.d; best = { seg, rev, s: q.s, lo, hi: hi + extra(aux, seg, rev, q.s) };
   }
   return best;
 }
@@ -72,6 +75,6 @@ export function signSpot(net: Network, x: number, z: number, h: number, mount: M
   const g = net.geom(b.seg), at = g.path.at(b.s), two = b.seg.r.length > 0, hs = g.h(b.s), cl = ROADS[b.seg.type];
   const rev = two && (keep ? at.dx * Math.cos(rot) + at.dz * Math.sin(rot) < 0 : b.lat < 0), k = rev ? -1 : 1, dir = Math.atan2(at.dz * k, at.dx * k);
   if (mount !== 'slup') return { x: at.x, z: at.z, h: hs, rot: dir };
-  const side = two || b.lat >= 0 ? 1 : -1, [lo, hi] = carriage(b.seg, rev), off = (side > 0 ? hi : -lo) + cl.sidewalk + (cl.sidewalk ? 0.2 : 0.7) + half;
+  const side = two || b.lat >= 0 ? 1 : -1, [lo, hi] = carriage(b.seg, rev), off = (side > 0 ? hi + extra(auxSpans(net), b.seg, rev, b.s) : -lo) + cl.sidewalk + (cl.sidewalk ? 0.2 : 0.7) + half;
   return { x: at.x - at.dz * k * off * side, z: at.z + at.dx * k * off * side, h: hs, rot: dir };
 }

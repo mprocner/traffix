@@ -4,7 +4,7 @@ Gra 3D w przeglądarce o projektowaniu skrzyżowań i węzłów drogowych. Rysuj
 
 - **12 poziomów**, od trójnika do węzła wzorowanego na Mistrzejowicach. Każdy ma próg przepustowości, ograniczoną działkę i sztywny budżet. Kolejne poziomy odblokowują nowe narzędzia.
 - **Tryb wolny**: wszystkie narzędzia, własny ruch na wlotach, wzorce węzłów, podkład z mapy w skali i test maksymalny z rekordem.
-- **Budowanie**: do 5 pasów w każdą stronę, dowolne strzałki na każdym pasie, łuki o zadanym promieniu, estakady i rozjazdy, ronda zwykłe i turbinowe, programy sygnalizacji.
+- **Budowanie**: do 5 pasów w każdą stronę, dowolne strzałki na każdym pasie, łuki o zadanym promieniu, estakady i rozjazdy, ronda zwykłe i turbinowe, pasy włączania, wyłączania i przeplatania na drogach ekspresowych i krajowych, programy sygnalizacji.
 - **Własne znaki**: tablice, zakazy i ostrzeżenia przy drodze, na bramownicy lub na wysięgniku.
 
 Postęp i projekty są zapisane tylko w przeglądarce. Gra nie wysyła niczego do sieci.
@@ -32,7 +32,7 @@ npm run build     # dist/index.html, jeden plik do otwarcia w przeglądarce
 
 ## Kod
 
-- `src/core`: sieć dróg, geometria, pasy, ronda turbinowe, sygnalizacja (bez grafiki)
+- `src/core`: sieć dróg, geometria, pasy (`aux.ts`: włączanie i wyłączanie), ronda turbinowe, sygnalizacja (bez grafiki)
 - `src/sim`: mikrosymulacja ruchu i test przepustowości, powtarzalne dla tego samego ziarna
 - `src/levels`: poziomy razem z rozwiązaniami wzorcowymi
 - `src/render`, `src/tools`, `src/ui`: Three.js, edytor i interfejs

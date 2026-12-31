@@ -1,4 +1,5 @@
 import * as THREE from 'three';
+import { autoAux } from '../core/aux';
 import { ROADS } from '../core/catalog';
 import { alignment, heightProfile, normAngle, type Path } from '../core/curve';
 import { blockedProps, isBuilding, propDist } from '../core/footprint';
@@ -25,7 +26,7 @@ const C = { ok: [0.12, 0.45, 0.95] as V3, bad: [0.9, 0.12, 0.1] as V3, sel: [1, 
 
 export class Editor {
   tool: Tool = 'select'; sel: Sel | null = null;
-  spec: RoadSpec = { type: 'ulica', f: 1, r: 1 }; height = 0; radius = 0;
+  spec: RoadSpec = { type: 'ulica', f: 1, r: 1 }; height = 0; radius = 0; /** nowa łącznica dostaje pas włączania i wyłączania */ aux = true;
   ring = { r: 18, lanes: 1, turbo: false }; sign: SignDesign = structuredClone(SIGN_TEMPLATES[0][1]); prop = 'drzewo1'; propRot = 0;
   pts: DrawPoint[] = [];
   onScale?: (a: { x: number; z: number }, b: { x: number; z: number }) => void;
@@ -248,7 +249,7 @@ export class Editor {
   finish() {
     const pts = this.pts.slice(); this.pts = [];
     if (pts.length < 2) { this.touch(); return; }
-    const ok = this.host.commit((n) => { const r = n.addRoad(pts, this.spec, this.host.limits.plot); return r.ok ? undefined : r.err; });
+    const ok = this.host.commit((n) => { const r = n.addRoad(pts, this.spec, this.host.limits.plot); if (r.ok && this.aux) autoAux(n, pts, r.segs); return r.ok ? undefined : r.err; });
     if (!ok) this.pts = pts.slice(0, -1); // można poprawić ostatni punkt
     this.touch(); this.host.changed();
   }
@@ -313,6 +314,7 @@ export class Editor {
     const t = net.clone(), c0 = t.cost(), r = t.addRoad(pts, this.spec, limits.plot);
     let err = r.ok ? '' : r.err, cost = 0;
     if (r.ok) {
+      if (this.aux) autoAux(t, pts, r.segs);
       cost = t.cost() - c0;
       if (t.cost() > limits.budget) err = `Brakuje ${(t.cost() - limits.budget).toFixed(1).replace('.', ',')} mln zł`;
       const b = blockedProps(t, r.segs).find((p) => p.locked && isBuilding(p.kind)); if (b) err = `Na trasie stoi: ${propDef(b.kind)?.name ?? 'budynek'}`;

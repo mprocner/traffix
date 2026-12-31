@@ -1,4 +1,5 @@
 import { alignment, dist, heightProfile, intersections, Path, splitAlignment } from './curve';
+import { auxLen, expand } from './aux';
 import { cleanSign } from './sign';
 import { turboMinR } from './turbo';
 import { BRIDGE_H, CLEARANCE, COST, MAX_GRADE, ROADS } from './catalog';
@@ -23,7 +24,7 @@ export class Network {
 
   load(d: NetData) {
     this.nodes = new Map(d.nodes.map((n) => [n.id, structuredClone(n)]));
-    this.segs = new Map(d.segs.filter((s) => this.nodes.has(s.a) && this.nodes.has(s.b)).map((s) => [s.id, structuredClone(s)]));
+    this.segs = new Map(d.segs.filter((s) => this.nodes.has(s.a) && this.nodes.has(s.b)).map((s) => [s.id, { ...structuredClone(s), auxA: auxLen(s.auxA), auxB: auxLen(s.auxB) }]));
     this.rings = new Map((d.rings ?? []).map((r) => [r.id, { ...r }]));
     this.props = new Map((d.props ?? []).map((p) => [p.id, { ...p, ...(p.sign ? { sign: cleanSign(p.sign) } : {}) }]));
     const max = Math.max(0, ...this.nodes.keys(), ...this.segs.keys(), ...this.rings.keys(), ...this.props.keys());
@@ -33,6 +34,12 @@ export class Network {
 
   toJSON(): NetData {
     return structuredClone({ v: 1 as const, next: this.next, nodes: [...this.nodes.values()], segs: [...this.segs.values()], rings: [...this.rings.values()], props: [...this.props.values()] });
+  }
+
+  /** Kopia do obliczeń: węzły są wspólne, odcinki można dzielić bez zmiany oryginału. */
+  fork(): Network {
+    const v = new Network(); v.nodes = new Map(this.nodes); v.rings = this.rings; v.props = this.props; v.next = this.next;
+    v.segs = new Map([...this.segs].map(([k, s]) => [k, { ...s }])); v.geo = new Map(this.geo); return v;
   }
 
   clone() { return new Network(this.toJSON()); }
@@ -102,8 +109,9 @@ export class Network {
     const node = at !== undefined ? this.nodes.get(at)! : this.addNode(sp.point.x, sp.point.z, g.h(s));
     const withH = (arr: { x: number; z: number; r: number }[]) => arr.map((b) => ({ ...b, h: g.h(g.path.project(b.x, b.z).s) }));
     const second = this.addSeg(node.id, seg.b, withH(sp.right), { type: seg.type, f: 0, r: 0 }, {
-      f: seg.f.slice(), r: seg.r.map(() => 0), signA: 'auto', signB: seg.signB, v: seg.v, ring: seg.ring, locked: undefined,
+      f: seg.f.slice(), r: seg.r.map(() => 0), signA: 'auto', signB: seg.signB, v: seg.v, ring: seg.ring, locked: undefined, auxB: seg.auxB,
     });
+    seg.auxB = undefined;
     seg.b = node.id;
     seg.bends = withH(sp.left);
     seg.f = seg.f.map(() => 0);
@@ -217,7 +225,7 @@ export class Network {
 
   halfWidth(s: Seg) {
     const c = ROADS[s.type];
-    const n = s.r.length ? Math.max(s.f.length, s.r.length) * 2 : s.f.length;
+    const n = s.r.length ? Math.max(s.f.length, s.r.length) * 2 : s.f.length + (s.auxF ?? 0);
     return (n * c.laneW + (s.r.length ? c.median : 0)) / 2 + c.shoulder + c.sidewalk;
   }
 
@@ -279,6 +287,7 @@ export class Network {
     [s.a, s.b] = [s.b, s.a];
     s.bends.reverse();
     s.f = s.f.map(() => 0);
+    s.auxA = s.auxB = undefined;
     [s.signA, s.signB] = [s.signB, s.signA];
   }
 
@@ -386,8 +395,8 @@ export class Network {
   }
 
   cost(): number {
-    let c = 0;
-    for (const s of this.segs.values()) if (!s.locked) c += this.segCost(s);
+    let c = 0; const v = expand(this);
+    for (const s of v.segs.values()) if (!s.locked) c += v.segCost(s);
     for (const n of this.nodes.values()) if (n.signals) c += COST.signals;
     for (const r of this.rings.values()) c += COST.ringBase + (r.turbo ? COST.turbo : 0);
     return c;

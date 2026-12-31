@@ -23,7 +23,7 @@ export class Veh {
   res: Res[] = [];
   trail: Line[] = [];
   /** boczne przesunięcie zanikające po zmianie pasa */ lat = 0; blink = 0;
-  lcT = -9; wait = 0; stopped = false; coop: Veh | null = null; coopT = 0; still = 0;
+  lcT = -9; wait = 0; stopped = false; coop: Veh | null = null; coopT = 0; /** odcinek, na którym wpuścił już kogoś z pasa włączania */ let = -1; still = 0;
   gone = false; /** przegapił zjazd */ lost = false;
   readonly rnd: number;
   constructor(readonly id: number, readonly kind: VKind, readonly spec: Spec, readonly look: number, public route: Route, readonly od: number, readonly born: number) { this.rnd = look; }
@@ -274,8 +274,9 @@ export class Sim {
       if (dist > look) break;
     }
     if (v.coop && this.t < v.coopT && !v.coop.gone && v.link.lane && v.coop.link.lane?.dir === v.link.lane.dir) {
-      const g = v.coop.s - v.coop.len - v.s;
-      if (g > -4) acc = Math.min(acc, Math.max(-1.8, this.follow(v, Math.max(g, 1), v.coop.v)));
+      const g = v.coop.s - v.coop.len - v.s, w = v.coop;
+      // kto ma już zgodę na przejazd przed kimś, ten nie czeka na niego
+      if (g > -4 && !v.res.some((r) => r.c.drop) && !(v.res.length && w.res.some((r) => r.c.drop && !r.ahead?.has(v)))) acc = Math.min(acc, Math.max(-1.8, this.follow(v, Math.max(g, 1), v.coop.v)));
     }
     if (v.v > env) acc = Math.min(acc, -BRAKE - (v.v - env) * 2.5);
     else if (env < 98) acc = Math.min(acc, (env - v.v) * 1.5);
@@ -322,8 +323,11 @@ export class Sim {
       if (e.c !== k.o || e.veh === v) continue;
       const w = e.veh;
       if (e.prog - w.len > k.b1 + 0.3 && !k.merge) continue;
-      const theyFirst = e.ahead?.has(v) || (e.t < me.t && !me.ahead?.has(w)) || (e.t === me.t && w.id < v.id && !me.ahead?.has(w));
       const dIn = start + k.a0; // do początku strefy konfliktu
+      // koniec pasa włączania: jeśli ten, na kogo czekam, stoi dalej od zwężenia niż ja, zamieniamy się kolejnością
+      const both = me.ahead?.has(w) && e.ahead?.has(v);
+      if ((c.drop || k.o.drop) && w.still > 1 && k.b0 - e.prog > dIn + (both ? 0 : 1) && (both || !me.ahead?.has(w))) { (me.ahead ??= new Set()).add(w); e.ahead?.delete(v); }
+      const theyFirst = e.ahead?.has(v) || (e.t < me.t && !me.ahead?.has(w)) || (e.t === me.t && w.id < v.id && !me.ahead?.has(w));
       const inside = e.prog > k.b0;
       if (k.merge) {
         const mineEnd = start + c.line.len, theirEnd = k.o.line.len - e.prog;
@@ -383,10 +387,11 @@ export class Sim {
         if (e.prog > -6 && w.still > 1 && !k.merge) return false; // ktoś utknął na środku
         const wv = Math.min(wt, w.spec.vmax);
         if (k.merge) {
+          if (c.drop && e.prog < 0 && w.coop === v && this.t < w.coopT) { (ahead ??= new Set()).add(w); continue; } // wpuszcza mnie
           const wEnd = timeTo(k.o.line.len - e.prog, w.v, w.spec.a, wv);
           if (tEnd > wEnd + 0.4 + w.len / Math.max(Math.min(w.v + 3, wv), 3)) continue; // jadę za nim
           const u = Math.min(vt, Math.sqrt(v.v * v.v + 2 * a * (d + c.line.len)));
-          if (e.prog < 0 && wEnd > tEnd + Math.max(0.6, impatience) + v.len / Math.max(u, 3) + catchUp(w.v, u)) { (ahead ??= new Set()).add(w); continue; }
+          if (e.prog < 0 && !(k.o.drop && w.still > 5) && wEnd > tEnd + Math.max(0.6, impatience) + v.len / Math.max(u, 3) + catchUp(w.v, u)) { (ahead ??= new Set()).add(w); continue; }
           // zamek błyskawiczny w korku
           if (e.prog < -1 && w.v < 7 && v.wait > 0.8 && (this.lastGrant.get(k.o) ?? 0) > (this.lastGrant.get(c) ?? 0) && -e.prog > 1.5 * w.v + 1) { (ahead ??= new Set()).add(w); continue; }
           return false;
@@ -396,7 +401,7 @@ export class Sim {
         if (e.prog < 0 && wIn > tOut + 1 + care) { (ahead ??= new Set()).add(w); continue; }
         return false;
       }
-      if (k.pr < 0 && !this.gapOK(k.o, k.b0, k.merge ? tEnd + v.len / vt : tOut, (k.merge ? 1.1 : 0.9) * impatience, k.merge ? Math.min(vt, Math.sqrt(v.v * v.v + 2 * a * (d + c.line.len))) : 0)) return false;
+      if (k.pr < 0 && !this.gapOK(v, k.o, k.b0, k.merge ? tEnd + v.len / vt : tOut, (k.merge ? 1.1 : 0.9) * impatience, k.merge ? Math.min(vt, Math.sqrt(v.v * v.v + 2 * a * (d + c.line.len))) : 0)) return false;
     }
     const r: Res = { veh: v, c, prog: -d, t: this.t, ahead };
     list.push(r); v.res.push(r); v.wait = 0;
@@ -421,7 +426,7 @@ export class Sim {
   }
 
   /** Czy nikt z pierwszeństwem nie dojedzie do strefy konfliktu przed upływem czasu tout + margin. */
-  private gapOK(o: Conn, b0: number, tout: number, margin: number, vEnd: number): boolean {
+  private gapOK(v: Veh, o: Conn, b0: number, tout: number, margin: number, vEnd: number): boolean {
     if (o.signal && this.signals.get(o.node)!.light(o.key) === 'r') return true;
     const horizon = tout + margin;
     const bad = (w: Veh, dist: number) => {
@@ -433,7 +438,7 @@ export class Sim {
       const lk = this.lanes[l.id];
       for (const w of lk.vehs) {
         const D = dist + l.line.len - w.s;
-        if (D > 300) return true;
+        if (D > 300 || (w.coop === v && this.t < w.coopT)) return true;
         if (w.v < 0.4 && w.wait > 1.2 && !w.res.length) return true; // stoi na linii i czeka, a za nim cała kolejka
         if (depth === 0) { if (w.nc === o && bad(w, D)) return false; }
         else if (this.goesVia(w, o) && bad(w, D)) return false;
@@ -560,7 +565,12 @@ export class Sim {
       const aMe = lead ? this.follow(v, gl, lead.v) : v.spec.a, aF = fol ? this.follow(fol, gf, v.v) : 0;
       const ok = gl > 1 && gf > 1 + 0.25 * v.v * (fol && fol.v > v.v ? 1 : 0.4) && aMe > -bs && aF > -bs;
       if (!ok) {
-        if (must && fol && left < 250) { fol.coop = v; fol.coopT = this.t + 1; }
+        if (l.conns[0]?.drop) {
+          // pas włączania: dopasuj prędkość do luki za autem obok, a jadący z tyłu wpuszcza jedno auto (suwak)
+          if (lead && gl < 60 && lead.v < v.v + 2) { v.coop = lead; v.coopT = this.t + 0.8; }
+          const w = fol && fol.link.lane?.dir === l.dir ? fol : undefined, ahead = v.link.vehs[v.link.vehs.indexOf(v) - 1];
+          if (w && w.v < v.v + 7 && (w.let !== l.dir.key || w.coop === v) && !(ahead && ahead.s < (lead ? lead.s : 1e9) && ahead.link === v.link && ahead.s - v.s < 40 && w.coop === ahead && this.t < w.coopT)) { w.coop = v; w.coopT = this.t + 0.8; w.let = l.dir.key; }
+        } else if (must && fol && left < 250) { fol.coop = v; fol.coopT = this.t + 1; }
         // pojazd obok jest dokładnie na wysokości – przyhamuj lekko, żeby wejść za niego
         if (urgent && gl <= 0.8 && lead && v.v > 2) v.acc = Math.min(v.acc, -1);
         continue;
@@ -583,6 +593,9 @@ export class Sim {
 
   /** Czy z łącznicy zbliża się ktoś, kto włączy się w ten pas – uprzejmy kierowca zjeżdża na sąsiedni. */
   private rampBusy(l: LaneB): boolean {
+    const joining = (a?: LaneB) => !!a && !!a.conns[0]?.drop && (this.lanes[a.id].vehs.length > 0 || a.feeders.some((f) => { const k = this.lanes[f.from.id], w = k.vehs[0]; return !!w && k.line.len - w.s < 120; }));
+    if (joining(l.dir.lanes[l.idx + 1])) return true;
+    for (const c of l.conns) if (c.flow && joining(c.to.dir.lanes[c.to.idx + 1])) return true;
     for (const c of l.conns) if (c.flow) for (const k of c.conf) if (k.merge && k.pr > 0) {
       const lk = this.lanes[k.o.from.id], w = lk.vehs[0];
       if (w && lk.line.len - w.s < 120) return true;

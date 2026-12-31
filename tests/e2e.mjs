@@ -1,4 +1,4 @@
-// Sprawdza zbudowaną grę prawdziwą myszą: npm run build && node tests/e2e.mjs [poziom|edytor|ograniczenia|znaki|pliki]
+// Sprawdza zbudowaną grę prawdziwą myszą: npm run build && node tests/e2e.mjs [poziom|edytor|ograniczenia|znaki|pliki|pasy]
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -44,6 +44,17 @@ await Promise.all([
     await p.click('dialog .glowny'); await p.waitForTimeout(200); t.ok((await p.textContent('.szyld b')) === 'Droga z pierwszeństwem', 'przejście do poziomu 2');
     await p.click('dialog button'); await p.reload({ timeout: 40000 }); await p.waitForSelector('#menu'); await t.fast(); await p.click('.tablica.zielona');
     t.ok((await p.locator('.trasa button:not([disabled])').count()) === 2, 'po odświeżeniu odblokowane dwa poziomy'); await p.click('.trasa button >> nth=0'); await p.waitForTimeout(200); t.ok((await t.n()).segs === 6, 'układ dróg zapisany');
+  }),
+  session(browser, 'pasy', async (t) => {
+    const { p } = t; await free(t); const ramp = (k) => t.ev((k) => { const r = [...traffix.net.segs.values()].filter((s) => s.type === 'lacznica').pop(); return r && r[k]; }, k);
+    await t.ev(() => { const g = traffix; g.commit((n) => { n.addRoad([{ x: -450, z: 0, h: 0 }, { x: 450, z: 0, h: 0 }], { type: 'ekspres', f: 2, r: 2 }, g.limits.plot); }); g.world.controls.target.set(0, 0, 60); g.world.camera.position.set(0, 300, 200); g.editor.spec = { type: 'lacznica', f: 1, r: 0 }; g.editor.setTool('road'); });
+    await p.waitForTimeout(300); t.ok(await p.isChecked('#autopas'), 'dodawanie pasów włączone od początku');
+    await t.click(-60, 90); await t.click(-40, 28); await t.click(30, 0); t.ok((await ramp('auxB')) === 220, 'nowy wjazd dostaje pas włączania'); await t.shot('wjazd');
+    const id = await ramp('id'), c = (await t.n()).cost; await p.keyboard.press('1'); await t.ev((id) => traffix.editor.select({ kind: 'seg', id }), id);
+    const set = (v) => p.evaluate(([id, v]) => { const e = document.getElementById(id); e.value = v; e.dispatchEvent(new Event('change')); }, [`pas${id}1`, v]);
+    t.ok((await p.textContent('#side')).includes('Pas włączania'), 'suwak w panelu łącznicy'); await set(320); t.ok((await ramp('auxB')) === 320 && (await t.n()).cost > c, 'dłuższy pas kosztuje więcej');
+    await set(0); t.ok((await ramp('auxB')) === undefined && (await t.n()).cost < c, 'pas można usunąć'); await p.keyboard.press('Control+z'); t.ok((await ramp('auxB')) === 320, 'cofnięcie przywraca pas');
+    await t.ev(() => { const g = traffix, m = [...g.net.segs.values()].find((s) => s.type === 'ekspres' && g.net.nodes.get(s.b).x > 400); g.editor.select({ kind: 'seg', id: m.id }); }); t.ok((await p.textContent('#side')).includes('Droga ekspresowa'), 'droga z pasem ma zwykły panel'); await t.shot('droga');
   }),
   session(browser, 'edytor', async (t) => {
     const { p } = t; await free(t);

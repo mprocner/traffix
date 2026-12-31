@@ -1,3 +1,4 @@
+import { expand, mainPair, smooth, srcId } from './aux';
 import { ROADS, type RoadClass } from './catalog';
 import { alignment, clamp, heightProfile, normAngle, type Path } from './curve';
 import { Line } from './line';
@@ -17,23 +18,24 @@ export interface Arm {
 export interface Dir { key: number; seg: Seg; rev: boolean; from: number; to: number; lanes: LaneB[]; vlim: number; len: number; outs: Conn[]; /** pasy rozdzielone separatorem, bez zmiany pasa */ fixed?: boolean }
 export interface LaneB { id: number; dir: Dir; idx: number; line: Line; v: Float32Array; conns: Conn[]; feeders: Conn[]; mask: number; turns: number; /** kierunki, w których pas prowadzi za rondem turbinowym */ guide?: number }
 export interface Conflict { o: Conn; a0: number; a1: number; b0: number; b1: number; merge: boolean; /** -1 ustępuję, 1 mam pierwszeństwo, 0 kto pierwszy */ pr: -1 | 0 | 1 }
-export interface Conn { id: number; node: number; from: LaneB; to: LaneB; turn: Turn; line: Line; v: Float32Array; key: string; conf: Conflict[]; sib: { o: Conn; div: number }[]; level: number; stop: boolean; signal: boolean; flow: boolean }
+export interface Conn { id: number; node: number; from: LaneB; to: LaneB; turn: Turn; line: Line; v: Float32Array; key: string; conf: Conflict[]; sib: { o: Conn; div: number }[]; level: number; stop: boolean; signal: boolean; flow: boolean; /** pas włączania się kończy: tu wjeżdża tylko ten, kto nie zdążył zmienić pasa */ drop?: boolean }
 export interface NodeB { node: RNode; arms: Arm[]; kind: 'flow' | 'cross' | 'end'; main?: [Arm, Arm]; conns: Conn[] }
-export interface Built { segs: Map<number, SegGeom>; nodes: Map<number, NodeB>; dirs: Map<number, Dir>; lanes: LaneB[]; conns: Conn[] }
+export interface Built { segs: Map<number, SegGeom>; nodes: Map<number, NodeB>; dirs: Map<number, Dir>; lanes: LaneB[]; conns: Conn[]; /** część odcinka gracza, którą kierunek a→b dojeżdża do węzła b */ last: Map<number, number> }
 
 export const ALAT = 3, BRAKE = 2.2;
 export const dirKey = (seg: number, rev: boolean) => seg * 2 + (rev ? 1 : 0);
 
 export function laneOffset(seg: Seg, rev: boolean, i: number): number {
   const c = ROADS[seg.type];
-  if (!seg.r.length) return (i - (seg.f.length - 1) / 2) * c.laneW;
+  if (!seg.r.length) return (i - (seg.f.length - (seg.auxF ?? 0) - 1) / 2) * c.laneW;
   const off = c.median / 2 + (i + 0.5) * c.laneW;
   return rev ? -off : off;
 }
 
 const mean = (a: number[]) => a.reduce((s, v) => s + v, 0) / a.length;
 
-export function build(net: Network): Built {
+export function build(src: Network): Built {
+  const net = expand(src);
   const segs = new Map<number, SegGeom>(), nodes = new Map<number, NodeB>(), dirs = new Map<number, Dir>();
   const lanes: LaneB[] = [], conns: Conn[] = [];
 
@@ -46,8 +48,8 @@ export function build(net: Network): Built {
   // 1. ramiona węzłów
   for (const seg of net.segs.values()) {
     const cls = ROADS[seg.type], path = net.geom(seg).path, two = seg.r.length > 0;
-    const right = two ? cls.median / 2 + seg.f.length * cls.laneW + cls.shoulder : (seg.f.length * cls.laneW) / 2 + cls.shoulder;
-    const left = two ? cls.median / 2 + seg.r.length * cls.laneW + cls.shoulder : right;
+    const right = two ? cls.median / 2 + seg.f.length * cls.laneW + cls.shoulder : (seg.f.length + (seg.auxF ?? 0)) * cls.laneW / 2 + cls.shoulder;
+    const left = two ? cls.median / 2 + seg.r.length * cls.laneW + cls.shoulder : right - (seg.auxF ?? 0) * cls.laneW;
     const p0 = path.at(0), p1 = path.at(path.length);
     const mk = (end: 0 | 1): Arm => {
       const ux = end ? -p1.dx : p0.dx, uz = end ? -p1.dz : p0.dz;
@@ -67,21 +69,11 @@ export function build(net: Network): Built {
     const n = nb.arms.length;
     if (n < 2) { for (const a of nb.arms) a.cut = 0; continue; }
     nb.kind = 'cross';
-    const flows = (p: Arm, q: Arm) => (p.nIn > 0 && q.nOut > 0) || (q.nIn > 0 && p.nOut > 0);
-    let best: [Arm, Arm] | undefined, bs = -Infinity;
-    for (let i = 0; i < n; i++) for (let j = i + 1; j < n; j++) {
-      const p = nb.arms[i], q = nb.arms[j], dev = Math.PI - Math.abs(normAngle(p.ang - q.ang));
-      if (dev > 0.6 || !flows(p, q)) continue;
-      const lanesN = Math.min(p.nIn + p.nOut, q.nIn + q.nOut);
-      const score = lanesN * 2 - dev * 6 + (p.seg.type === q.seg.type ? 1 : 0) + Math.min(ROADS[p.seg.type].rank, ROADS[q.seg.type].rank) * 2 + (p.seg.ring && p.seg.ring === q.seg.ring ? 20 : 0);
-      if (score > bs) { bs = score; best = [p, q]; }
-    }
+    const best = mainPair(nb.arms);
     if (best) {
       const [p, q] = best;
       const rest = nb.arms.filter((a) => a !== p && a !== q);
-      const isRamp = (x: Arm) => (x.nIn === 0 || x.nOut === 0) && [p, q].some((m) => Math.abs(normAngle(x.ang - m.ang)) < 0.95);
-      const dev = Math.PI - Math.abs(normAngle(p.ang - q.ang));
-      if (rest.every(isRamp) && dev < 0.6 && !nb.node.signals && !turbo.has(nb.node.id)) {
+      if (smooth(nb.arms, best) && !nb.node.signals && !turbo.has(nb.node.id)) {
         nb.kind = 'flow'; nb.main = best;
         attach(nb, p, q, rest);
       } else if (p.seg.ring && p.seg.ring === q.seg.ring) nb.main = best;
@@ -89,7 +81,7 @@ export function build(net: Network): Built {
     if (nb.kind === 'flow') {
       const [p, q] = nb.main!, dev = Math.PI - Math.abs(normAngle(p.ang - q.ang));
       const same = p.seg.f.length === q.seg.f.length && p.seg.r.length === q.seg.r.length || (p.nIn === q.nOut && p.nOut === q.nIn);
-      const base = n > 2 ? 9 : same ? 0.3 : 13;
+      const base = n > 2 ? 9 : same ? 0.3 : p.seg.auxF || p.seg.auxR || q.seg.auxF || q.seg.auxR ? 24 : 13; // pas dodatkowy zaczyna się i kończy długim klinem
       const bend = Math.max(p.wl, p.wr) * Math.tan(dev / 2) * 1.3 + (dev > 0.05 ? 2 : 0);
       for (const a of nb.arms) a.cut = Math.max(base, bend);
       const hp = (a: Arm) => { const s = a.seg, g = net.geom(s), L0 = g.path.length; const o = net.nodes.get(a.end ? s.a : s.b)!; const near = s.bends.length ? (a.end ? s.bends[s.bends.length - 1] : s.bends[0]) : undefined;
@@ -127,6 +119,10 @@ export function build(net: Network): Built {
     g.len = g.path.length;
     g.h = heightProfile([0, ...g.path.vertexS, g.len], pts.map((p) => p.h), slope.get(A) ?? 0, -(slope.get(B) ?? 0));
     let ca = A.cut, cb = B.cut;
+    // długi klin pasa dodatkowego nie może zjeść krótkiego odcinka, bo zabrakłoby miejsca na zmianę pasa
+    const taper = (a: Arm) => { const nb = nodes.get(a.end ? seg.b : seg.a)!; return nb.kind === 'flow' && nb.arms.length === 2 && a.cut === 24; };
+    if (taper(A)) ca = clamp(g.len - cb - 45, 6, ca);
+    if (taper(B)) cb = clamp(g.len - ca - 45, 6, cb);
     const max = Math.max(0, g.len - 1.5);
     if (ca + cb > max) { const k = max / (ca + cb); ca *= k; cb *= k; }
     g.cutA = A.cut = ca; g.cutB = B.cut = cb;
@@ -190,10 +186,12 @@ export function build(net: Network): Built {
   for (const c of conns) back(c.v, c.line.ds, c.to.v[0]);
 
   for (const nb of nodes.values()) if (nb.node.signals && nb.conns.length) {
-    const key = nb.arms.map((a) => a.seg.id).sort((a, b) => a - b).join(',') + '/' + [...new Set(nb.conns.map((c) => c.key))].sort().join(',');
+    const key = nb.arms.map((a) => srcId(a.seg)).sort((a, b) => a - b).join(',') + '/' + [...new Set(nb.conns.map((c) => c.key))].sort().join(',');
     if (!nb.node.prog || nb.node.prog.key !== key) nb.node.prog = defaultProgram(nb, key);
   }
-  return { segs, nodes, dirs, lanes, conns };
+  const last = new Map<number, number>();
+  for (const s of net.segs.values()) if (s.src !== undefined && src.segs.get(s.src)!.b === s.b) last.set(s.src, s.id);
+  return { segs, nodes, dirs, lanes, conns, last };
 }
 
 /** Ustawia łącznice przy właściwym skraju jezdni głównej. */
@@ -208,8 +206,9 @@ function attach(nb: NodeB, p: Arm, q: Arm, ramps: Arm[]) {
     const nearQ = Math.abs(normAngle(x.ang - q.ang)) < Math.abs(normAngle(x.ang - p.ang)), m = nearQ ? q : p;
     return Math.sign((x.ux - m.ux) * nx + (x.uz - m.uz) * nz) || 1;
   };
+  const own = (a: Arm) => a.nIn + a.nOut - (two(a) ? 0 : a.seg.auxF ?? 0); // pasy bez dodatkowego, który dochodzi z prawej
   if (!two(p) && !two(q)) {
-    const np = p.nIn + p.nOut, nq = q.nIn + q.nOut;
+    const np = own(p), nq = own(q);
     if (np !== nq) {
       const wide = np > nq ? p : q, d = (Math.abs(np - nq) * lw(wide)) / 2;
       const fwd = p.nIn > 0 ? 1 : -1; // kierunek ruchu względem P→Q
@@ -219,11 +218,11 @@ function attach(nb: NodeB, p: Arm, q: Arm, ramps: Arm[]) {
   } else for (const [a, b] of [[p, q], [q, p]] as const) if (two(a) && !two(b)) {
     // jezdnia jednokierunkowa odchodząca od dwukierunkowej
     const withFlow = (b.nOut > 0) === (b === q) ? 1 : -1;
-    off.set(b, withFlow * (ROADS[a.seg.type].median / 2 + ((b.nIn + b.nOut) * lw(b)) / 2));
+    off.set(b, withFlow * (ROADS[a.seg.type].median / 2 + (own(b) * lw(b)) / 2));
   }
   const lat = (a: Arm, wantIn: boolean, sg: number): number[] => { // położenia pasów w układzie ruchu sg·(P→Q)
     const cnt = wantIn ? a.nIn : a.nOut, base = off.get(a)! * sg, w = lw(a), out: number[] = [];
-    for (let i = 0; i < cnt; i++) out.push(base + (two(a) ? ROADS[a.seg.type].median / 2 + (i + 0.5) * w : (i - (cnt - 1) / 2) * w));
+    for (let i = 0; i < cnt; i++) out.push(base + (two(a) ? ROADS[a.seg.type].median / 2 + (i + 0.5) * w : (i - (own(a) - 1) / 2) * w));
     return out;
   };
   for (const x of ramps) {
@@ -274,7 +273,7 @@ function connectNode(nb: NodeB, all: Conn[], turbo?: boolean) {
     const line = connector(from.line, to.line);
     const chordV = curveSpeed(from.line, to.line);
     const lim = Math.max(from.dir.vlim, to.dir.vlim);
-    const c: Conn = { id: all.length, node: nb.node.id, from, to, turn, line, v: new Float32Array(line.n).fill(Math.min(lim, chordV)), key: `${arm.seg.id}:${turn}`, conf: [], sib: [], level: arm.level, stop: arm.stop, signal: !!nb.node.signals, flow };
+    const c: Conn = { id: all.length, node: nb.node.id, from, to, turn, line, v: new Float32Array(line.n).fill(Math.min(lim, chordV)), key: `${srcId(arm.seg)}:${turn}`, conf: [], sib: [], level: arm.level, stop: arm.stop, signal: !!nb.node.signals, flow };
     all.push(c); nb.conns.push(c);
     used.set(to, [...(used.get(to) ?? []), c]);
   };
@@ -317,6 +316,7 @@ function connectNode(nb: NodeB, all: Conn[], turbo?: boolean) {
       }
     });
   }
+  if (flow) for (const c of nb.conns) if (c.from.dir.seg.src !== undefined && c.from.idx >= c.to.dir.lanes.length && c.turn === S) c.drop = true;
   // wolne pasy docelowe: poszerzenie jezdni i wybór pasa przy wjeździe na rondo
   for (const arm of nb.arms) {
     const t = arm.outDir?.lanes;
@@ -425,7 +425,7 @@ function conflicts(nb: NodeB) {
 
 /** 1 gdy a ma pierwszeństwo przed b, -1 gdy ustępuje, 0 gdy decyduje kolejność. */
 function priority(a: Conn, b: Conn, A: Arm, B: Arm): -1 | 0 | 1 {
-  if (A === B) return 0;
+  if (A === B) return a.drop === b.drop ? 0 : a.drop ? -1 : 1;
   if (!a.signal && A.level !== B.level) return A.level > B.level ? 1 : -1;
   const rel = normAngle(B.ang - A.ang); // B po prawej stronie A, gdy patrzymy na zewnątrz: rel > 0
   const oncoming = Math.abs(Math.abs(rel) - Math.PI) < 0.8;
