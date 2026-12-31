@@ -51,10 +51,10 @@ export class RoadBuilder {
   }
 
   /** Czy punkt leży na jezdni innego odcinka; test(h) wybiera poziom. */
-  private onRoad(x: number, z: number, skip: number, margin: number, test: (h: number) => boolean): boolean {
+  private onRoad(x: number, z: number, skip: number | Set<number>, margin: number, test: (h: number) => boolean): boolean {
     const cx = Math.floor(x / 16), cz = Math.floor(z / 16);
     for (let i = -2; i <= 2; i++) for (let j = -2; j <= 2; j++) for (const q of this.grid.get(`${cx + i},${cz + j}`) ?? []) {
-      if (q.seg === skip) continue;
+      if (typeof skip === 'number' ? q.seg === skip : skip.has(q.seg)) continue;
       const ax = x - q.x, az = z - q.z, al = ax * q.dx + az * q.dz;
       if (Math.abs(al) > 1.8) continue;
       const la = -ax * q.dz + az * q.dx;
@@ -82,11 +82,13 @@ export class RoadBuilder {
     const { seg, cls } = g, two = seg.r.length > 0, fr = this.frames(g, g.cutA, g.len - g.cutB);
     this.ribbon(this.asphalt, fr, -g.left, g.right, 0, [1, 1, 1]);
     const flowA = this.b.nodes.get(seg.a)!.kind === 'flow', flowB = this.b.nodes.get(seg.b)!.kind === 'flow';
-    const skipId = seg.id;
+    // przedłużenie tej samej drogi za węzłem nie jest przeszkodą dla krawędzi
+    const skip = new Set([seg.id]);
+    for (const id of [seg.a, seg.b]) { const nb = this.b.nodes.get(id)!; if (nb.kind === 'flow' && (nb.arms.length === 2 || nb.main?.some((a) => a.seg.id === seg.id))) for (const a of nb.main ?? nb.arms) skip.add(a.seg.id); }
     const clear = (f: Frame, lat: number) => {
       if (!(flowA && f.s < g.cutA + 90) && !(flowB && f.s > g.len - g.cutB - 90)) return true;
       const p = this.pt(f, lat);
-      return !this.onRoad(p[0], p[2], skipId, -0.35, (h) => Math.abs(h + Y0 - f.h) < 0.8);
+      return !this.onRoad(p[0], p[2], skip, -0.35, (h) => Math.abs(h + Y0 - f.h) < 0.8);
     };
     // chodniki i krawężniki
     if (cls.sidewalk) for (const [e, sg] of [[g.right, 1], [-g.left, -1]] as const) {

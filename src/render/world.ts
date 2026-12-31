@@ -5,6 +5,7 @@ import type { Network } from '../core/network';
 import type { Plot, Prop } from '../core/types';
 import type { Sim } from '../sim/sim';
 import { makeSky } from './env';
+import { HeatLayer } from './heat';
 import { Geo, noiseTexture, type V3 } from './geo';
 import type { Model } from './models';
 import { PropLayer } from './props';
@@ -14,7 +15,7 @@ import { VehicleLayer } from './vehicles';
 
 /** Trawa z dwiema skalami wzoru, żeby z góry nie było widać kafelków. */
 function groundMat(map: THREE.Texture) {
-  const m = new THREE.MeshStandardMaterial({ map, roughness: 1 });
+  const m = new THREE.MeshStandardMaterial({ map, roughness: 1, polygonOffset: true, polygonOffsetFactor: 1, polygonOffsetUnits: 60 });
   m.onBeforeCompile = (s) => {
     s.fragmentShader = s.fragmentShader.replace('#include <map_fragment>', `
       vec3 g1 = texture2D(map, vMapUv).rgb, g2 = texture2D(map, vMapUv.yx * 0.113 + 0.37).rgb, g3 = texture2D(map, vMapUv * 0.0171).rgb;
@@ -51,7 +52,7 @@ export class World {
     this.scene.add(new THREE.HemisphereLight(0xd4e6ff, 0x70794f, 0.75), this.sun, this.sun.target);
     this.sun.castShadow = true; this.sun.shadow.mapSize.set(4096, 4096); this.sun.shadow.bias = -0.0002; this.sun.shadow.normalBias = 0.12;
     this.sun.userData.dir = sd.normalize();
-    const g = new THREE.PlaneGeometry(9000, 9000), t = noiseTexture(512, [122, 146, 84], 26, 140, 5); t.repeat.set(9000 / 42, 9000 / 42);
+    const g = new THREE.PlaneGeometry(9000, 9000, 90, 90), t = noiseTexture(512, [122, 146, 84], 26, 140, 5); t.repeat.set(9000 / 42, 9000 / 42);
     const ground = new THREE.Mesh(g, groundMat(t)); ground.rotation.x = -Math.PI / 2; ground.position.y = -0.06; ground.receiveShadow = true; this.scene.add(ground);
     this.props = new PropLayer(models); this.vehicles = new VehicleLayer(models);
     this.scene.add(this.surround, this.plotG, this.props.group, this.vehicles.group, this.overlay);
@@ -61,7 +62,10 @@ export class World {
     new ResizeObserver(() => this.resize()).observe(host); this.resize();
   }
 
-  resize() { const w = this.host.clientWidth || 1, h = this.host.clientHeight || 1; this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.updateProjectionMatrix(); }
+  resize() { const w = this.host.clientWidth || 1, h = this.host.clientHeight || 1; this.renderer.setSize(w, h); this.camera.aspect = w / h; this.camera.setViewOffset(w, h, this.inset / 2, 0, w, h); this.camera.updateProjectionMatrix(); }
+  private inset = 0;
+  /** Szerokość panelu po prawej: środek widoku przesuwa się tak, żeby panel nie zasłaniał działki. */
+  setInset(px: number) { this.inset = px; this.resize(); }
 
   setPlot(p: Plot, seed = 1, trees = true) {
     this.plot = p;
@@ -91,12 +95,30 @@ export class World {
     this.props.set(ok, this.surround);
   }
 
-  home() {
-    const S = this.span;
-    this.controls.target.set(this.cx, 0, this.cz); this.camera.position.set(this.cx - S * 0.55, S * 1.25, this.cz + S * 1.55);
-    this.camera.far = Math.max(4000, S * 9); (this.scene.fog as THREE.Fog).near = 500 + S * 2; (this.scene.fog as THREE.Fog).far = 2000 + S * 5; this.camera.updateProjectionMatrix(); this.controls.update();
+  /** Widok całej działki albo wskazanego obszaru. */
+  home(area?: { x: number; z: number; span: number }) {
+    const w = this.host.clientWidth - this.inset, fit = Math.max(1, (1.25 * this.host.clientHeight) / Math.max(200, w)); // węższe okno: patrzymy z dalsza
+    const S = (area?.span ?? this.span) * fit, cx = area?.x ?? this.cx, cz = area?.z ?? this.cz;
+    // cel lekko bliżej kamery, żeby dolny pasek nie zasłaniał działki
+    this.controls.target.set(cx - S * 0.06, 0, cz + S * 0.17); this.camera.position.set(cx - S * 0.6, S * 1.38, cz + S * 1.78);
+    this.camera.far = Math.max(4000, S * 9, this.span * 9); (this.scene.fog as THREE.Fog).near = 500 + S * 2; (this.scene.fog as THREE.Fog).far = 2000 + S * 5; this.camera.updateProjectionMatrix(); this.controls.update();
   }
 
+  private grid?: THREE.GridHelper;
+  /** Delikatna siatka co 50 m, skala odniesienia na pustej działce. */
+  setGrid(on: boolean) {
+    if (on && !this.grid) { this.grid = new THREE.GridHelper(1400, 28, 0xffffff, 0xffffff); const m = this.grid.material; m.transparent = true; m.opacity = 0.2; m.depthWrite = false; this.scene.add(this.grid); }
+    if (this.grid) this.grid.visible = on;
+  }
+
+  private heat?: HeatLayer; private built?: Built; private heatOn = false;
+  setHeat(on: boolean) {
+    this.heatOn = on;
+    if (this.heat) { this.scene.remove(this.heat.group); this.heat.dispose(); this.heat = undefined; }
+    if (on && this.built) { this.heat = new HeatLayer(this.built); this.scene.add(this.heat.group); }
+  }
+
+  private heatT = -1;
   private lastExt = '';
   setNetwork(net: Network, built: Built) {
     if (this.roads) { this.scene.remove(this.roads); this.roads.traverse((o) => (o as THREE.Mesh).geometry?.dispose()); }
@@ -111,6 +133,7 @@ export class World {
     this.roads = new RoadBuilder(built, ext).build(this.mats); this.signs = new SignLayer(built);
     this.scene.add(this.roads, this.signs.group);
     this.props.set(net.props.values());
+    this.built = built; this.setHeat(this.heatOn);
   }
 
   setUnderlay(u?: { img: HTMLImageElement; x: number; z: number; w: number; rot: number; op: number }) {
@@ -135,8 +158,11 @@ export class World {
   render(sim: Sim | undefined, alpha: number, time: number) {
     this.controls.update();
     if (this.controls.target.y < 0 || this.controls.target.y > 40) this.controls.target.y = 0;
+    const near = Math.min(40, Math.max(0.5, (this.camera.position.y - 26) * 0.35)); // dalsza płaszczyzna bliska = dokładniejsza głębia
+    if (Math.abs(near - this.camera.near) > this.camera.near * 0.15) { this.camera.near = near; this.camera.updateProjectionMatrix(); }
     this.vehicles.update(sim, alpha, this.camera.position, time);
     this.signs?.update(sim?.signals);
+    if (this.heat && time - this.heatT > 0.4) { this.heatT = time; this.heat.update(sim); }
     this.renderer.render(this.scene, this.camera);
   }
 }

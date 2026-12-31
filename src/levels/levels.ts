@@ -28,7 +28,7 @@ export function bigCross(n: Network, at: (s: string) => { x: number; z: number }
 export const LEVELS: Level[] = [
   {
     id: 'trojnik', name: 'Trójnik', brief: 'Osiedle Leśne dostało nową ulicę. Połącz trzy wloty tak, żeby każdy mógł dojechać do każdego.',
-    tips: ['Kliknij koniec jednej drogi, potem koniec drugiej.', 'Trzecią drogę dociągnij do środka tej, którą już masz. Skrzyżowanie powstanie samo.', 'Prawym przyciskiem obracasz kamerę, kółkiem przybliżasz.'],
+    tips: ['Kliknij koniec jednej drogi, potem koniec drugiej.', 'Trzecią drogę dociągnij do środka tej, którą już masz. Skrzyżowanie powstanie samo.'],
     plot: p1, budget: 3.2, need: 900, fast: 1000, thrift: 2.5, heavy: 0.03,
     portals: [side('W', p1, 0, 'Centrum', ul), side('E', p1, 0, 'Dworzec', ul), side('S', p1, 0, 'Osiedle', ul)],
     demand: [['Centrum', 'Dworzec', 300], ['Dworzec', 'Centrum', 300], ['Centrum', 'Osiedle', 120], ['Osiedle', 'Centrum', 110], ['Dworzec', 'Osiedle', 90], ['Osiedle', 'Dworzec', 90]],

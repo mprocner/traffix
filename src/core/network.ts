@@ -200,7 +200,7 @@ export class Network {
     for (let i = 0; i <= n; i++) {
       const s = (len * i) / n, p = g.path.at(s), h = g.h(s);
       if (h < -0.01) return 'Droga nie może schodzić pod ziemię.';
-      if (i && Math.abs(h - ph) / (len / n) > MAX_GRADE) return `Za stromo: ${((Math.abs(h - ph) / (len / n)) * 100).toFixed(0)}%. Dopuszczalne jest ${MAX_GRADE * 100}%. Wydłuż drogę.`;
+      if (i && Math.abs(h - ph) / (len / n) > MAX_GRADE) return `Za stromo: ${((Math.abs(h - ph) / (len / n)) * 100 + 0.05).toFixed(1).replace('.', ',')}% przy limicie ${MAX_GRADE * 100}%. Wydłuż podjazd albo zmniejsz wysokość.`;
       ph = h;
       if (plot && !seg.locked) {
         const m = Math.min(hw, 12), nearPortal = [seg.a, seg.b].some((k) => { const q = this.nodes.get(k)!; return q.locked && dist(q, p) < 30; });
