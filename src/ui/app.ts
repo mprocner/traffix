@@ -14,6 +14,7 @@ import { DT, Sim, type Demand } from '../sim/sim';
 import { Editor, type Limits, type Tool } from '../tools/editor';
 import { h, icon, mln, nf } from './dom';
 import { allAux, AUX, auxInfo, srcId } from '../core/aux';
+import { chainOf, resizeViaduct, viaducts } from '../core/viaduct';
 import { orphanSigns, signSpot, type SignDesign } from '../core/sign';
 import { turboMinR, turboShifts } from '../core/turbo';
 import { signDesigner } from './signs';
@@ -32,7 +33,7 @@ export class App {
   playing = true; speed = 1; heat = false; screen: Screen = 'menu';
   private undoS: string[] = []; private redoS: string[] = []; private acc = 0; private last = 0; private time = 0;
   private panel: 'inlets' | 'underlay' | 'templates' | null = null;
-  private hud!: Record<'top' | 'tools' | 'side' | 'bar' | 'cam' | 'marks' | 'test' | 'banner', HTMLElement>;
+  private hud!: Record<'top' | 'tools' | 'side' | 'bar' | 'cam' | 'marks' | 'nums' | 'test' | 'banner', HTMLElement>;
   private tipEl = h('div#tip', { hidden: true }); private toastEl = h('div#toast', { role: 'status' }); private toastT = 0; private saveT = 0;
   private marks: { el: HTMLElement; x: number; y: number; z: number }[] = [];
   private imgs = new Map<string, HTMLImageElement>();
@@ -46,6 +47,7 @@ export class App {
     this.editor = new Editor({
       world: this.world, get net() { return self.net; }, get limits() { return self.limits; }, get locked() { return self.locked; }, isCross: (id) => self.built.nodes.get(id)?.kind === 'cross' && self.net.arms(id).length > 2,
       sides: (id) => { const g = self.built.segs.get(id); return g ? [g.left + g.cls.sidewalk, g.right + g.cls.sidewalk, g.shift] : [4, 4]; },
+      hot: (i) => { this.hud?.side.querySelectorAll('.luk').forEach((el, k) => { el.classList.toggle('hot', k === i); if (k === i && !el.matches(':hover')) el.scrollIntoView({ block: 'nearest' }); }); },
       commit: (f) => this.commit(f), toast: (m) => this.toast(m), changed: () => { if (this.editor.sel?.id !== this.signUndo) this.signUndo = -1; if (this.screen === 'gra') { this.drawTools(); this.drawSide(); } },
       tip: (t, x, y) => { this.tipEl.hidden = !t; if (t) { this.tipEl.textContent = t.text; this.tipEl.classList.toggle('zle', !!t.bad); this.tipEl.style.transform = `translate(${Math.min(x + 18, innerWidth - 250)}px,${Math.min(y + 20, innerHeight - 60)}px)`; } },
     });
@@ -75,7 +77,7 @@ export class App {
     this.world.controls.enabled = this.screen === 'gra';
     this.editor.frame();
     this.world.render(this.test?.sim ?? this.sim, alpha, this.time);
-    this.placeMarks();
+    this.placeMarks(); this.placeNumbers();
     if (this.screen === 'gra' && Math.floor(this.time * 2) !== Math.floor((this.time - dt) * 2)) this.live();
   }
 
@@ -95,8 +97,7 @@ export class App {
       this.refresh();
     } catch (e) { console.error(e); this.net.load(JSON.parse(before)); this.refresh(); this.toast('Tak się nie da połączyć dróg. Spróbuj trochę inaczej.'); return false; }
     this.undoS.push(before); if (this.undoS.length > 120) this.undoS.shift(); this.redoS = [];
-    const s = this.editor.sel;
-    if (s && !(s.kind === 'seg' ? this.net.segs : s.kind === 'node' ? this.net.nodes : s.kind === 'ring' ? this.net.rings : this.net.props).has(s.id)) this.editor.sel = null;
+    this.keepSel();
     this.later(); this.drawAll();
     return true;
   }
@@ -112,7 +113,9 @@ export class App {
   private refresh() { this.built = build(this.net); this.world.setNetwork(this.net, this.built); this.resetSim(); this.editor.touch(); this.drawMarks(); }
   private resetSim() { this.acc = 0; this.sim = this.screen === 'gra' ? new Sim(this.built, this.demands(0.85), { seed: 7, heavy: this.level?.heavy ?? this.project?.heavy }) : this.sim; }
   undo() { this.step(this.undoS, this.redoS); } redo() { this.step(this.redoS, this.undoS); }
-  private step(a: string[], b: string[]) { if (this.locked || !a.length) return; b.push(JSON.stringify(this.net.toJSON())); this.net.load(JSON.parse(a.pop()!)); this.editor.sel = null; this.editor.pts = []; this.signUndo = -1; this.refresh(); this.later(); this.drawAll(); }
+  /** Zaznaczenie znika tylko wtedy, gdy nie ma już zaznaczonego obiektu. */
+  private keepSel() { const s = this.editor.sel; if (s && !(s.kind === 'seg' ? this.net.segs : s.kind === 'node' ? this.net.nodes : s.kind === 'ring' ? this.net.rings : this.net.props).has(s.id)) this.editor.sel = null; }
+  private step(a: string[], b: string[]) { if (this.locked || !a.length) return; b.push(JSON.stringify(this.net.toJSON())); this.net.load(JSON.parse(a.pop()!)); this.keepSel(); this.editor.pts = []; this.signUndo = -1; this.refresh(); this.later(); this.drawAll(); }
   private later() { clearTimeout(this.saveT); this.saveT = window.setTimeout(() => this.save(), 500); }
   save() {
     if (this.screen !== 'gra' || this.peek) return;
@@ -203,7 +206,7 @@ export class App {
     this.undoS = []; this.redoS = []; this.panel = null; this.playing = true; this.speed = 1; this.heat = false; this.world.setHeat(false); this.world.setUnderlay();
     this.editor.spec = { type: 'ulica', f: 1, r: 1 }; if (this.level) { const s = this.level.portals[0].spec; this.editor.spec = { ...s }; } this.editor.height = 0; this.editor.radius = 0; this.editor.tool = 'select';
     this.world.setPlot(this.limits.plot, this.level ? LEVELS.indexOf(this.level) + 2 : 1); this.fit();
-    this.hud = { top: h('header#top'), banner: h('div#banner'), tools: h('nav#tools', { 'aria-label': 'Narzędzia' }), side: h('aside#side'), bar: h('div#bar'), cam: h('div#cam'), marks: h('div#marks'), test: h('div#test', { hidden: true }) };
+    this.hud = { top: h('header#top'), banner: h('div#banner'), tools: h('nav#tools', { 'aria-label': 'Narzędzia' }), side: h('aside#side'), bar: h('div#bar'), cam: h('div#cam'), marks: h('div#marks'), nums: h('div#nums'), test: h('div#test', { hidden: true }) };
     this.ui.prepend(...Object.values(this.hud));
     this.refresh(); this.drawAll(); this.drawCam();
   }
@@ -313,9 +316,10 @@ export class App {
       this.stepper('sf', `Pasy na ${toward(angle(1))}`, String(s.f.length), s.f.length > 1 ? chg('f', -1) : null, s.f.length < mx ? chg('f', 1) : null), s.ring ? null : this.stepper('sr', `Pasy na ${toward(angle(0))}`, s.r.length ? String(s.r.length) : 'brak', s.r.length ? chg('r', -1) : null, s.r.length < mx ? chg('r', 1) : null),
       lanes('f'), s.r.length ? lanes('r') : null, ...this.auxBox(id),
       this.has('signs') ? h('label.wybor', {}, h('span', {}, 'Ograniczenie prędkości'), h('select#limit', { onchange: (e: Event) => up((q) => { q.v = +(e.target as HTMLSelectElement).value; }) }, h('option', { value: 0, selected: !s.v }, `typowe (${c.v} km/h)`), [20, 30, 40, 50, 60, 70, 80, 90, 100, 110, 120, 140].map((v) => h('option', { value: v, selected: s.v === v }, `${v} km/h`)))) : null,
-      s.bends.length ? h('h4', {}, 'Łuki') : null, ...s.bends.map((b, i) => h('div.luk', {}, this.slider(`luk${i}`, `Łuk ${i + 1}`, b.r, 0, 300, 5, (v) => (v ? `${v} m` : `auto, ${Math.round(Math.min(999, g.path.radii[i + 1] ?? 0))} m`), (v) => up((q) => { q.bends[i].r = v ? Math.max(8, v) : 0; })), this.limits.maxH ? this.stepper(`lh${i}`, 'Wysokość', `${b.h.toLocaleString('pl-PL', { maximumFractionDigits: 1 })} m`, b.h > 0 ? () => up((q) => { q.bends[i].h = Math.max(0, b.h - 0.5); }) : null, b.h < this.limits.maxH ? () => up((q) => { q.bends[i].h = Math.min(this.limits.maxH, b.h + 0.5); }) : null) : null, h('button.mini', { onclick: () => up((q) => { q.bends.splice(i, 1); }) }, 'Usuń łuk'))),
+      ...this.viaductBox(id),
+      s.bends.length ? h('h4', {}, 'Punkty drogi') : null, ...s.bends.map((b, i) => h('div.luk', { class: this.editor.hot === i ? 'hot' : '', onmouseenter: () => this.editor.setHot(i), onmouseleave: () => this.editor.setHot(-1) }, h('div.pkt', {}, h('b.nr', {}, i + 1), h('b', {}, g.path.radii[i + 1] ? 'Łuk' : 'Punkt na prostej'), h('button.mini', { 'aria-label': `Usuń punkt ${i + 1}`, onclick: () => up((q) => { q.bends.splice(i, 1); }) }, 'Usuń')), !g.path.radii[i + 1] ? null : this.slider(`luk${i}`, 'Promień', b.r, 0, 300, 5, (v) => (v ? `${v} m` : `auto, ${Math.round(Math.min(999, g.path.radii[i + 1] ?? 0))} m`), (v) => up((q) => { q.bends[i].r = v ? Math.max(8, v) : 0; })), this.limits.maxH ? this.stepper(`lh${i}`, 'Wysokość', `${b.h.toLocaleString('pl-PL', { maximumFractionDigits: 1 })} m`, b.h > 0 ? () => up((q) => { q.bends[i].h = Math.max(0, b.h - 0.5); }) : null, b.h < this.limits.maxH ? () => up((q) => { q.bends[i].h = Math.min(this.limits.maxH, b.h + 0.5); }) : null) : null)),
       this.limits.maxH && !n.nodes.get(s.a)!.locked && !n.nodes.get(s.b)!.locked ? h('h4', {}, 'Wysokość końców') : null, ...(this.limits.maxH ? ([s.a, s.b].map((k, i) => { const q = n.nodes.get(k)!; if (q.locked || n.arms(k).some((a) => a.locked || a.ring)) return null; const go = (d: number) => () => this.commit((m) => { const r = m.moveNode(k, q.x, q.z, Math.max(0, Math.min(this.limits.maxH, q.h + d)), pl); return r.ok ? undefined : r.err; }); return this.stepper(`kh${i}`, `Koniec ${compass(angle(i as 0 | 1))}`, `${q.h.toLocaleString('pl-PL', { maximumFractionDigits: 1 })} m`, q.h > 0 ? go(-0.5) : null, q.h < this.limits.maxH ? go(0.5) : null); })) : []),
-      h('div.rzad', {}, h('button', { onclick: () => this.editor.addBend(id) }, 'Dodaj łuk'), !s.r.length ? h('button', { onclick: () => this.commit((m) => { m.reverse(id); return undefined; }) }, 'Odwróć kierunek') : null, h('button.grozny', { onclick: () => this.editor.remove({ kind: 'seg', id }) }, 'Usuń'))];
+      h('div.rzad', {}, h('button', { onclick: () => this.editor.addBend(id) }, 'Dodaj punkt'), !s.r.length ? h('button', { onclick: () => this.commit((m) => { m.reverse(id); return undefined; }) }, 'Odwróć kierunek') : null, h('button.grozny', { onclick: () => this.editor.remove({ kind: 'seg', id }) }, 'Usuń'))];
   }
 
   private nodePanel(id: number) {
@@ -405,6 +409,22 @@ export class App {
     const s = this.editor?.sel;
     if (s?.kind === 'node' && !this.locked) { const nb = this.built.nodes.get(s.id); if (nb && nb.kind === 'cross') for (const a of nb.arms) if (a.nIn) add(h('div.kierunek', {}, compass(a.ang)), nb.node.x + a.ux * (a.cut + 14), nb.node.h + 3, nb.node.z + a.uz * (a.cut + 14)); }
     this.hud.marks.replaceChildren(...this.marks.map((m) => m.el)); this.placeMarks();
+  }
+  /** Numery punktów zaznaczonej drogi, te same co w panelu. */
+  private placeNumbers() {
+    const box = this.hud?.nums; if (!box) return;
+    const l = this.screen === 'gra' ? this.editor.numbers() : [];
+    while (box.childElementCount > l.length) box.lastElementChild!.remove();
+    while (box.childElementCount < l.length) box.append(h('b.nr', {}, String(box.childElementCount + 1)));
+    l.forEach((q, k) => { const el = box.children[k] as HTMLElement, p = this.world.toScreen(q.x, q.h, q.z); el.hidden = !p.ok; el.classList.toggle('hot', this.editor.hot === q.i); el.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px) translate(-50%,-50%)`; });
+  }
+  /** Długość wiaduktów na zaznaczonej drodze. */
+  private viaductBox(id: number) {
+    const c = chainOf(this.net, id), list = c ? viaducts(c) : [];
+    return list.flatMap((v, i) => {
+      const len = Math.round(v.b - v.a), go = (d: number) => () => this.commit((m) => { const r = resizeViaduct(m, id, i, d, this.limits.plot); if (!r.ok) return r.err; const k = chainOf(m, id), w = k && viaducts(k)[i]; return w && Math.abs(w.b - w.a - (v.b - v.a)) < 1 ? (d < 0 ? 'Krócej się nie da: podjazdy byłyby za strome.' : 'Dłużej się nie da: brakuje miejsca na podjazdy.') : undefined; }), can = v.free[0] || v.free[1];
+      return [h('h4', {}, list.length > 1 ? `Wiadukt ${i + 1}` : 'Wiadukt'), this.stepper(`wd${i}`, 'Długość', `${len} m`, can ? go(-10) : null, can ? go(10) : null), i ? null : h('p.opis', {}, 'Możesz też przeciągnąć żółte uchwyty na początku i końcu wiaduktu.')];
+    });
   }
   private placeMarks() { for (const m of this.marks) { const p = this.world.toScreen(m.x, m.y, m.z); m.el.style.display = p.ok ? '' : 'none'; if (p.ok) m.el.style.transform = `translate(${p.x.toFixed(1)}px,${p.y.toFixed(1)}px) translate(-50%,-100%)`; } }
 

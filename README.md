@@ -25,7 +25,9 @@ npm run build     # dist/index.html, jeden plik do otwarcia w przeglądarce
 | Przesuwanie widoku | środkowy przycisk albo przeciągnięcie pustego miejsca narzędziem Zaznacz |
 | Rysowanie drogi | kolejne kliknięcia; koniec: dwuklik, Enter lub kliknięcie istniejącej drogi |
 | Wysokość, promień łuku | `Q` / `E`, `[` / `]` |
-| Nowy łuk na drodze | dwuklik na zaznaczonej drodze, potem przeciągnięcie uchwytu |
+| Nowy punkt na drodze | dwuklik na zaznaczonej drodze, potem przeciągnięcie numeru (Alt wyłącza przyciąganie do prostej) |
+| Długość wiaduktu | zaznacz drogę i przeciągnij żółte uchwyty albo zmień długość w panelu |
+| Początek i koniec drogi | przeciągnięcie białej kropki; wolny koniec można upuścić na inną drogę |
 | Narzędzia | `1`–`7` |
 | Cofnij, ponów | `Ctrl+Z`, `Ctrl+Y` |
 | Pauza, korki, cała działka, widok z góry | spacja, `H`, `F`, `T` |

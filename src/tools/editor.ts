@@ -5,6 +5,7 @@ import { alignment, heightProfile, normAngle, type Path } from '../core/curve';
 import { blockedProps, isBuilding, propDist } from '../core/footprint';
 import { SIGN_KIND, SIGN_TEMPLATES, signSpot, type SignDesign } from '../core/sign';
 import { turboMinR } from '../core/turbo';
+import { chainOf, moveViaductEnd, pointAt, project, viaducts } from '../core/viaduct';
 import type { DrawPoint, Network } from '../core/network';
 import type { Plot, Prop, RoadSpec, RoadType } from '../core/types';
 import { Geo, type V3 } from '../render/geo';
@@ -18,8 +19,11 @@ export interface Host {
   world: World; net: Network; /** skrzyżowanie z ustawieniami (nie zwykły rozjazd) */ isCross(id: number): boolean; /** szerokość jezdni z chodnikami na lewo i prawo od osi */ sides(id: number): [number, number, ((s: number) => number)?]; limits: Limits; locked: boolean;
   /** Wykonuje zmianę; zwraca false, gdy została odrzucona (powód pokazuje sam). */
   commit(fn: (n: Network) => string | undefined): boolean;
-  toast(msg: string): void; changed(): void; tip(html: { text: string; bad?: boolean } | null, x: number, y: number): void;
+  toast(msg: string): void; changed(): void; /** punkt drogi pod kursorem (−1 = żaden) */ hot(i: number): void; tip(html: { text: string; bad?: boolean } | null, x: number, y: number): void;
 }
+/** Miejsce na zaznaczonej drodze, które można chwycić myszą. */
+interface Handle { what: 'bend' | 'node' | 'ring' | 'span'; id: number; i: number; x: number; z: number; h: number; tip: string }
+type Drag = { what: 'bend' | 'node' | 'ring' | 'prop' | 'span'; id: number; i: number; h: number; moved: boolean; to?: { x: number; z: number }; /** wolny koniec nad inną drogą */ join?: { node?: number; seg?: number; s?: number } };
 interface Snap { x: number; z: number; h: number; node?: number; seg?: number; free: boolean }
 
 const C = { ok: [0.12, 0.45, 0.95] as V3, bad: [0.9, 0.12, 0.1] as V3, sel: [1, 0.8, 0] as V3, line: [1, 1, 1] as V3, node: [0.05, 0.35, 0.75] as V3 };
@@ -33,7 +37,7 @@ export class Editor {
   private hover: Sel | null = null; private snap: Snap | null = null;
   private g = new THREE.Group(); private mat = new THREE.MeshBasicMaterial({ vertexColors: true, transparent: true, opacity: 0.75, toneMapped: false, depthTest: false, depthWrite: false, side: THREE.DoubleSide });
   private down: { x: number; y: number; t: number } | null = null;
-  private drag: { what: 'bend' | 'node' | 'ring' | 'prop'; id: number; i: number; h: number; moved: boolean; to?: { x: number; z: number } } | null = null;
+  private drag: Drag | null = null; /** wyróżniony numer punktu */ hot = -1;
   private ev: PointerEvent | null = null; private dirty = false;
   private rdown: { x: number; y: number } | null = null;
 
@@ -119,19 +123,60 @@ export class Editor {
       if (!this.drag) c.mouseButtons.LEFT = THREE.MOUSE.PAN; // przeciąganie pustego miejsca przesuwa widok
     }
   }
-  private grab(e: PointerEvent): Editor['drag'] {
+  /** Uchwyty zaznaczonej drogi: punkty, końce oraz początki i końce wiaduktów. */
+  private handles(): Handle[] {
+    const n = this.host.net, g = this.sel?.kind === 'seg' ? n.segs.get(this.sel.id) : undefined, out: Handle[] = []; if (!g || g.locked || g.ring) return out;
+    g.bends.forEach((b, i) => out.push({ what: 'bend', id: g.id, i, x: b.x, z: b.z, h: b.h, tip: `Punkt ${i + 1}: przeciągnij, żeby przesunąć` }));
+    for (const k of [g.a, g.b]) { const q = n.nodes.get(k)!, d = this.dragNode(k), arms = n.arms(k).length; if (d && d.what !== 'prop') out.push({ what: d.what, id: d.id, i: 0, x: q.x, z: q.z, h: q.h, tip: d.what === 'ring' ? 'Przeciągnij, żeby przesunąć rondo' : arms === 1 ? 'Koniec drogi: przeciągnij, także na inną drogę' : arms === 2 ? 'Połączenie odcinków: przeciągnij' : 'Skrzyżowanie: przeciągnij' }); }
+    const c = chainOf(n, g.id);
+    if (c) viaducts(c).forEach((v, i) => ([0, 1] as const).forEach((side) => { if (v.free[side]) { const p = pointAt(c, side ? v.b : v.a); out.push({ what: 'span', id: g.id, i: i * 2 + side, x: p.x, z: p.z, h: p.h, tip: 'Koniec wiaduktu: przeciągnij wzdłuż drogi' }); } }));
+    return out;
+  }
+  private handleAt(e: PointerEvent): Handle | undefined { let b: Handle | undefined, bd = 17; for (const q of this.handles()) { const d = this.near(e, q.x, q.h, q.z); if (d < bd) { bd = d; b = q; } } return b; }
+  /** Numery punktów zaznaczonej drogi w miejscach, w których widać je na ekranie. */
+  numbers(): { i: number; x: number; h: number; z: number }[] {
+    if (this.host.locked || this.sel?.kind !== 'seg' || (this.tool !== 'select' && this.tool !== 'junction')) return [];
+    const s = this.host.net.segs.get(this.sel.id); if (!s || s.locked || s.ring) return [];
+    const d = this.drag?.moved && this.drag.to ? this.drag : null; if (d?.what === 'span') return [];
+    return s.bends.map((b, i) => ({ i, h: b.h, ...(d?.what === 'bend' && d.i === i ? d.to! : { x: b.x, z: b.z }) }));
+  }
+  setHot(i: number) { if (i !== this.hot) { this.hot = i; this.host.hot(i); } }
+
+  /** Przyciąga przesuwany punkt do prostej między sąsiednimi punktami, żeby droga pozostała prosta. */
+  private aligned(d: Drag, p: { x: number; z: number }): { x: number; z: number } {
+    const n = this.host.net, lines: [{ x: number; z: number }, { x: number; z: number }][] = [];
+    if (d.what === 'bend') { const q = n.points(n.segs.get(d.id)!); lines.push([q[d.i], q[d.i + 2]]); }
+    else if (d.what === 'node') {
+      const c = n.nodes.get(d.id)!, nb = n.arms(d.id).map((s) => { const q = n.points(s); return s.a === d.id ? q[1] : q[q.length - 2]; });
+      for (let i = 0; i < nb.length; i++) for (let j = i + 1; j < nb.length; j++) if (nb.length === 2 || Math.abs(normAngle(Math.atan2(nb[i].z - c.z, nb[i].x - c.x) - Math.atan2(c.z - nb[j].z, c.x - nb[j].x))) < 0.3) lines.push([nb[i], nb[j]]);
+    }
+    let best = p, bd = 14;
+    for (const [a, b] of lines) {
+      const l = Math.hypot(b.x - a.x, b.z - a.z); if (l < 20) continue;
+      const ux = (b.x - a.x) / l, uz = (b.z - a.z) / l, t = Math.max(8, Math.min(l - 8, (p.x - a.x) * ux + (p.z - a.z) * uz)), q = { x: a.x + ux * t, z: a.z + uz * t }, e = this.host.world.toScreen(q.x, d.h, q.z), f = this.host.world.toScreen(p.x, d.h, p.z), r = Math.hypot(e.x - f.x, e.y - f.y);
+      if (r < bd) { bd = r; best = q; }
+    }
+    return best;
+  }
+  /** Inna droga pod wolnym końcem. */
+  private joinAt(e: PointerEvent, d: Drag): (NonNullable<Drag['join']> & { x: number; z: number }) | undefined {
+    const n = this.host.net; if (d.what !== 'node' || n.arms(d.id).length !== 1) return undefined;
+    const own = n.arms(d.id)[0], ok = (h: number) => Math.abs(h - d.h) < 3, q = this.nodeAt(e, 16, ok);
+    if (q && q.id !== d.id) return q.id === own.a || q.id === own.b ? undefined : { node: q.id, x: q.x, z: q.z };
+    const s = this.segAt(e, ok, 1.5); return s && s.id !== own.id ? { seg: s.id, s: s.s, x: s.x, z: s.z } : undefined;
+  }
+
+  private grab(e: PointerEvent): Drag | null {
     const n = this.host.net, s = this.sel;
     if (!s) return null;
     if (s.kind === 'seg') {
-      const g = n.segs.get(s.id); if (!g || g.locked) return null;
-      for (const [i, b] of g.bends.entries()) if (!g.ring && this.near(e, b.x, b.h, b.z) < 15) return { what: 'bend', id: s.id, i, h: b.h, moved: false };
-      for (const k of [g.a, g.b]) { const q = n.nodes.get(k)!; if (this.near(e, q.x, q.h, q.z) < 15) return this.dragNode(k); }
+      const q = this.handleAt(e); return q ? { what: q.what, id: q.id, i: q.i, h: q.h, moved: false } : null;
     } else if (s.kind === 'node') { const q = n.nodes.get(s.id); if (q && this.near(e, q.x, q.h, q.z) < 18) return this.dragNode(s.id); }
     else if (s.kind === 'ring') { const q = n.rings.get(s.id); if (q && this.near(e, q.x, q.h, q.z) < 24) return { what: 'ring', id: s.id, i: 0, h: q.h, moved: false }; }
     else { const p = n.props.get(s.id); if (p && !p.locked && (p.sign ? this.host.world.pickSign(e) : this.propAt(e)?.id) === p.id) return { what: 'prop', id: s.id, i: 0, h: 0, moved: false }; }
     return null;
   }
-  private dragNode(id: number): Editor['drag'] {
+  private dragNode(id: number): Drag | null {
     const n = this.host.net, q = n.nodes.get(id)!, arms = n.arms(id), rs = arms.find((a) => a.ring);
     if (q.locked || arms.some((a) => a.locked)) return null;
     if (rs) return { what: 'ring', id: rs.ring!, i: 0, h: q.h, moved: false };
@@ -148,21 +193,22 @@ export class Editor {
     const click = Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) < 6, d = this.drag;
     this.down = null; this.drag = null;
     if (this.host.locked) return;
-    if (d?.moved && d.to) { this.drop(d as NonNullable<Editor['drag']> & { to: { x: number; z: number } }); return; }
+    if (d?.moved && d.to) { if (this.host.commit((n) => this.applyDrag(n, d))) this.host.tip(null, 0, 0); this.touch(); return; }
+    if (click && d?.what === 'bend') { this.setHot(d.i); this.touch(); return; }
     if (click) this.click(e);
   }
 
-  private drop(d: NonNullable<Editor['drag']> & { to: { x: number; z: number } }) {
-    const { plot } = this.host.limits, { x, z } = d.to;
-    this.host.commit((n) => {
-      if (d.what === 'bend') { const r = n.updateSeg(d.id, (s) => { s.bends[d.i].x = x; s.bends[d.i].z = z; }, plot); return r.ok ? undefined : r.err; }
-      if (d.what === 'node') { const r = n.moveNode(d.id, x, z, d.h, plot); return r.ok ? undefined : r.err; }
-      if (d.what === 'ring') { const q = n.rings.get(d.id)!, l = [...n.segs.values()].find((s) => s.ring === d.id)!.f.length, r = n.setRing(d.id, x, z, q.h, q.r, l, plot); return r.ok ? undefined : r.err; }
-      const p = n.props.get(d.id)!;
-      if (p.sign) { const q = signSpot(n, x, z, p.h ?? 0, p.sign.mount, this.host.world.boards.half(p.sign), p.rot); if (!q) return 'Bramownica i wysięgnik muszą stać nad drogą.'; Object.assign(p, q); return undefined; }
-      p.x = x; p.z = z; return undefined;
-    });
-    this.touch();
+  /** Wykonuje przesunięcie na wskazanej sieci; zwraca powód, jeśli się nie da. */
+  private applyDrag(n: Network, d: Drag): string | undefined {
+    const { plot } = this.host.limits, { x, z } = d.to!;
+    if (d.what === 'span') { const c = chainOf(n, d.id); if (!c) return 'Tej drogi już nie ma.'; const r = moveViaductEnd(n, d.id, d.i >> 1, (d.i & 1) as 0 | 1, project(c, x, z), plot); return r.ok ? undefined : r.err; }
+    if (d.join) { const r = n.join(d.id, d.join, plot); return r.ok ? undefined : r.err; }
+    if (d.what === 'bend') { const r = n.updateSeg(d.id, (s) => { s.bends[d.i].x = x; s.bends[d.i].z = z; }, plot); return r.ok ? undefined : r.err; }
+    if (d.what === 'node') { const r = n.moveNode(d.id, x, z, d.h, plot); return r.ok ? undefined : r.err; }
+    if (d.what === 'ring') { const q = n.rings.get(d.id)!, l = [...n.segs.values()].find((s) => s.ring === d.id)!.f.length, r = n.setRing(d.id, x, z, q.h, q.r, l, plot); return r.ok ? undefined : r.err; }
+    const p = n.props.get(d.id)!;
+    if (p.sign) { const q = signSpot(n, x, z, p.h ?? 0, p.sign.mount, this.host.world.boards.half(p.sign), p.rot); if (!q) return 'Bramownica i wysięgnik muszą stać nad drogą.'; Object.assign(p, q); return undefined; }
+    p.x = x; p.z = z; return undefined;
   }
 
   private click(e: PointerEvent) {
@@ -235,9 +281,10 @@ export class Editor {
     if (!s || s.locked || s.ring || hit?.id !== s.id) return;
     this.addBend(s.id, hit.s);
   }
+  /** Dodaje punkt; bez wskazania miejsca trafia w środek najdłuższej przerwy między punktami. */
   addBend(id: number, at?: number) {
     this.host.commit((n) => {
-      const s = n.segs.get(id)!, g = n.geom(s), d = at ?? g.path.length / 2, p = g.path.at(d), i = g.path.vertexS.filter((v) => v < d).length;
+      const s = n.segs.get(id)!, g = n.geom(s), m = [0, ...g.path.vertexS, g.path.length], w = m.slice(1).reduce((b, v, k) => (v - m[k] > m[b + 1] - m[b] ? k : b), 0), d = at ?? (m[w] + m[w + 1]) / 2, p = g.path.at(d), i = g.path.vertexS.filter((v) => v < d).length;
       const r = n.updateSeg(id, (q) => { q.bends.splice(i, 0, { x: p.x, z: p.z, h: g.h(d), r: 0 }); }, this.host.limits.plot);
       return r.ok ? undefined : r.err;
     });
@@ -286,8 +333,8 @@ export class Editor {
     for (const c of [...this.g.children]) { this.g.remove(c); (c as THREE.Mesh).geometry.dispose(); }
     const geo = new Geo(), e = this.ev, { net } = this.host, act = !this.host.locked;
     let tip: { text: string; bad?: boolean } | null = null;
-    if (act && this.drag && e && this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) > 4) { const p = this.host.world.pick(e, this.drag.h); if (p) { this.drag.moved = true; this.drag.to = p; } }
-    if (act && this.drag?.moved && this.drag.to) this.dragGhost(geo);
+    if (act && this.drag && e && this.down && Math.hypot(e.clientX - this.down.x, e.clientY - this.down.y) > 4) { const d = this.drag, p = this.host.world.pick(e, d.h); if (p) { const j = this.joinAt(e, d); d.moved = true; d.join = j; d.to = j ? { x: j.x, z: j.z } : e.altKey ? p : this.aligned(d, p); } }
+    if (act && this.drag?.moved && this.drag.to) tip = this.dragGhost(geo);
     else if (this.sel) this.showSel(geo);
     if (act && e && !this.down) {
       if (this.tool === 'road') tip = this.roadGhost(geo, e);
@@ -296,7 +343,9 @@ export class Editor {
       else if (this.tool === 'sign') { const q = this.signAt(e); this.host.world.boards.ghost(net, q ? { id: 0, kind: SIGN_KIND, k: 0, ...q, sign: this.sign } : null); tip = q ? { text: this.sign.mount === 'slup' ? 'Kliknij, żeby postawić (R obraca)' : 'Kliknij, żeby postawić nad jezdnią' } : { text: 'Najedź na drogę', bad: true }; }
       else if (this.tool === 'props') { const p = this.host.world.pick(e, 0); if (p) this.annulus(geo, { ...p, h: 0 }, Math.max(0.4, propDef(this.prop)!.r - 0.5), propDef(this.prop)!.r + 0.2, C.ok); }
       else { this.hover = this.find(e, this.tool === 'junction'); if (this.hover) { this.highlight(geo, this.hover, this.tool === 'bulldoze' ? C.bad : C.line); if (this.tool === 'bulldoze') tip = { text: 'Kliknij, żeby usunąć', bad: true }; } }
-      this.host.world.renderer.domElement.style.cursor = this.tool === 'select' ? (this.hover ? 'pointer' : 'grab') : 'crosshair';
+      const q = this.tool === 'select' ? this.handleAt(e) : undefined; if (q) { this.hover = null; tip = { text: q.tip }; }
+      this.setHot(q?.what === 'bend' ? q.i : -1);
+      this.host.world.renderer.domElement.style.cursor = this.tool === 'select' ? (q ? 'move' : this.hover ? 'pointer' : 'grab') : 'crosshair';
     }
     if (this.tool === 'junction' && act) for (const n of net.nodes.values()) if (this.host.isCross(n.id)) this.annulusPx(geo, n.x, n.h, n.z, 9, 13, n.signals ? [0.1, 0.75, 0.35] : C.sel);
     if (this.tool === 'road' && act) for (const n of net.nodes.values()) if (net.arms(n.id).length < 2 && !n.locked) this.annulusPx(geo, n.x, n.h, n.z, 6, 10, C.sel);
@@ -331,7 +380,7 @@ export class Editor {
   private showSel(geo: Geo) {
     const n = this.host.net, s = this.sel!;
     this.highlight(geo, s, C.sel);
-    if (s.kind === 'seg') { const g = n.segs.get(s.id); if (g && !g.locked && !g.ring) { for (const b of g.bends) { this.disc(geo, b.x, b.h, b.z, C.node, 9); this.disc(geo, b.x, b.h, b.z, C.line, 5); } for (const k of [g.a, g.b]) { const q = n.nodes.get(k)!; this.disc(geo, q.x, q.h, q.z, C.line, 7); } } }
+    if (s.kind === 'seg') { const c = chainOf(n, s.id); for (const q of this.handles()) if (q.what === 'span') { const p = pointAt(c!, project(c!, q.x, q.z)); this.grip(geo, q, p); } else if (q.what !== 'bend') { this.disc(geo, q.x, q.h, q.z, C.node, 9); this.disc(geo, q.x, q.h, q.z, C.line, 6); } }
     if (s.kind === 'ring') { const q = n.rings.get(s.id); if (q) { this.disc(geo, q.x, q.h, q.z, C.node, 12); this.disc(geo, q.x, q.h, q.z, C.line, 7); } }
   }
   private highlight(geo: Geo, s: Sel, col: V3) {
@@ -341,13 +390,32 @@ export class Editor {
     else if (s.kind === 'ring') { for (const g of n.segs.values()) if (g.ring === s.id) { const q = n.geom(g); this.along(geo, q.path, q.h, this.host.sides(g.id), col, true); } }
     else { const p = n.props.get(s.id); if (p) { const r = propDef(p.kind)?.r ?? 2; this.annulus(geo, { x: p.x, z: p.z, h: p.h ?? 0 }, r, r + 0.8, col); } }
   }
-  private dragGhost(geo: Geo) {
-    const d = this.drag!, n = this.host.net, { x, z } = d.to!;
-    const show = (id: number, f: (p: { x: number; z: number; h: number; r: number }[]) => void) => { const s = n.segs.get(id)!, pts = n.points(s).map((p) => ({ ...p })); f(pts); const path = alignment(pts, pts.map((p) => p.r)); this.along(geo, path, heightProfile([0, ...path.vertexS, path.length], pts.map((p) => p.h), 0, 0), n.halfWidth(s), C.ok); };
-    if (d.what === 'bend') show(d.id, (p) => { p[d.i + 1].x = x; p[d.i + 1].z = z; });
-    else if (d.what === 'node') for (const s of n.arms(d.id)) show(s.id, (p) => { const q = p[s.a === d.id ? 0 : p.length - 1]; q.x = x; q.z = z; });
-    else if (d.what === 'ring') { const q = n.rings.get(d.id)!; this.annulus(geo, { x, z, h: q.h }, q.r - 3, q.r + 3, C.ok); }
-    else this.annulus(geo, { x, z, h: 0 }, 2, 3, C.ok);
+  private dragGhost(geo: Geo): { text: string; bad?: boolean } | null {
+    const d = this.drag!, n = this.host.net, { x, z } = d.to!, num = (v: number) => v.toFixed(1).replace('.', ',');
+    if (d.what === 'prop') { this.annulus(geo, { x, z, h: 0 }, 2, 3, C.ok); return null; }
+    const t = n.clone(); let err = this.applyDrag(t, d); const cost = t.cost();
+    if (!err && cost > this.host.limits.budget && cost > n.cost()) err = `Brakuje ${num(cost - this.host.limits.budget)} mln zł`;
+    if (!err) { const b = blockedProps(t).find((p) => p.locked && isBuilding(p.kind)); if (b) err = `Na trasie stoi: ${propDef(b.kind)?.name ?? 'budynek'}`; }
+    const col = err ? C.bad : C.ok, price = `koszt ${num(cost)} mln zł`;
+    if (d.what === 'span') {
+      const c = chainOf(err ? n : t, d.id), v = c && viaducts(c)[d.i >> 1]; if (!c || !v) return err ? { text: err, bad: true } : null;
+      for (const p of c.parts) { const s = (err ? n : t).segs.get(p.id)!, q = (err ? n : t).geom(s); this.along(geo, q.path, q.h, n.halfWidth(s), col, true); }
+      for (const s of [v.a, v.b]) { const p = pointAt(c, s); this.grip(geo, p, p); }
+      const far = Math.abs(project(c, x, z) - (d.i & 1 ? v.b : v.a)) > 6;
+      return { text: err || `Wiadukt ${Math.round(v.b - v.a)} m · ${price}${far ? ' · dalej się nie da' : ''}`, bad: !!err };
+    }
+    const show = (id: number, f: (p: { x: number; z: number; h: number; r: number }[]) => void) => { const s = n.segs.get(id)!, pts = n.points(s).map((p) => ({ ...p })); f(pts); const path = alignment(pts, pts.map((p) => p.r)); this.along(geo, path, heightProfile([0, ...path.vertexS, path.length], pts.map((p) => p.h), 0, 0), n.halfWidth(s), col); return path; };
+    let text = '';
+    if (d.what === 'bend') { const p = show(d.id, (p) => { p[d.i + 1].x = x; p[d.i + 1].z = z; }), m = [0, ...p.vertexS, p.length].map(Math.round); text = `Do sąsiednich punktów ${m[d.i + 1] - m[d.i]} m i ${m[d.i + 2] - m[d.i + 1]} m`; }
+    else if (d.what === 'node') { text = n.arms(d.id).map((s) => `${Math.round(show(s.id, (p) => { const q = p[s.a === d.id ? 0 : p.length - 1]; q.x = x; q.z = z; }).length)} m`).join(' i '); text = d.join ? `Podłącz tutaj · ${text}` : `Długość ${text}`; if (d.join) this.disc(geo, x, d.h, z, C.sel, 9); }
+    else { const q = n.rings.get(d.id)!; this.annulus(geo, { x, z, h: q.h }, q.r - 3, q.r + 3, col); text = 'Rondo'; }
+    return { text: err || `${text} · ${price}`, bad: !!err };
+  }
+  /** Uchwyt końca wiaduktu: żółty krążek ze strzałkami wzdłuż drogi. */
+  private grip(geo: Geo, q: { x: number; z: number; h: number }, dir: { dx: number; dz: number }) {
+    this.disc(geo, q.x, q.h, q.z, [0.08, 0.1, 0.11], 15); this.disc(geo, q.x, q.h, q.z, C.sel, 13);
+    const k = this.mpp(q.x, q.h, q.z), y = q.h + 0.3, at = (u: number, v: number): V3 => [q.x + (dir.dx * u - dir.dz * v) * k, y, q.z + (dir.dz * u + dir.dx * v) * k];
+    for (const s of [1, -1]) geo.up(at(10 * s, 0), at(2 * s, 6), at(2 * s, -6), [0.08, 0.1, 0.11]);
   }
 
   private along(geo: Geo, path: Path, h: (s: number) => number, width: number | [number, number, ((s: number) => number)?], col: V3, frameOnly = false) {

@@ -271,6 +271,20 @@ export class Network {
     return { ok: true, segs: [] };
   }
 
+  /** Podłącza wolny koniec drogi do węzła albo do innej drogi. */
+  join(id: number, to: { node?: number; seg?: number; s?: number }, plot?: Plot): Result {
+    const arms = this.arms(id), s = arms[0], n = this.nodes.get(id);
+    if (!n || n.locked || arms.length !== 1 || s.locked) return fail('Tego końca nie można podłączyć.');
+    const undo = this.toJSON(), revert = (err: string) => { this.load(undo); return fail(err); };
+    const k = to.node ?? this.split(to.seg!, to.s!);
+    if (k === s.a || k === s.b) return revert('Droga nie może wracać do tego samego miejsca.');
+    if (s.a === id) s.a = k; else s.b = k;
+    this.nodes.delete(id);
+    if (this.geom(s).path.length < 8) return revert('Droga jest za krótka.');
+    const err = this.connect([s.id], plot);
+    return err ? revert(err) : { ok: true, segs: [s.id] };
+  }
+
   updateSeg(id: number, fn: (s: Seg) => void, plot?: Plot): Result {
     const s = this.segs.get(id);
     if (!s) return fail('Tej drogi już nie ma.');

@@ -1,4 +1,4 @@
-// Sprawdza zbudowaną grę prawdziwą myszą: npm run build && node tests/e2e.mjs [poziom|edytor|ograniczenia|znaki|pliki|pasy]
+// Sprawdza zbudowaną grę prawdziwą myszą: npm run build && node tests/e2e.mjs [poziom|edytor|ograniczenia|znaki|pliki|pasy|wiadukt]
 import { createRequire } from 'node:module';
 import { pathToFileURL } from 'node:url';
 import { resolve } from 'node:path';
@@ -55,6 +55,18 @@ await Promise.all([
     t.ok((await p.textContent('#side')).includes('Pas włączania'), 'suwak w panelu łącznicy'); await set(320); t.ok((await ramp('auxB')) === 320 && (await t.n()).cost > c, 'dłuższy pas kosztuje więcej');
     await set(0); t.ok((await ramp('auxB')) === undefined && (await t.n()).cost < c, 'pas można usunąć'); await p.keyboard.press('Control+z'); t.ok((await ramp('auxB')) === 320, 'cofnięcie przywraca pas');
     await t.ev(() => { const g = traffix, m = [...g.net.segs.values()].find((s) => s.type === 'ekspres' && g.net.nodes.get(s.b).x > 400); g.editor.select({ kind: 'seg', id: m.id }); }); t.ok((await p.textContent('#side')).includes('Droga ekspresowa'), 'droga z pasem ma zwykły panel'); await t.shot('droga');
+  }),
+  session(browser, 'wiadukt', async (t) => {
+    const { p } = t; await free(t);
+    await t.ev(() => { const g = traffix; g.commit((n) => { n.addRoad([{ x: -250, z: 0, h: 0 }, { x: -90, z: 0, h: 0 }, { x: 0, z: 0, h: 6 }, { x: 90, z: 0, h: 0 }, { x: 250, z: 0, h: 0 }], { type: 'krajowa', f: 2, r: 2 }, g.limits.plot); n.addRoad([{ x: 60, z: 120, h: 0 }, { x: 60, z: 50, h: 0 }], { type: 'ulica', f: 1, r: 1 }, g.limits.plot); }); g.world.controls.target.set(40, 0, 20); g.world.camera.position.set(40, 420, 200); });
+    await p.waitForTimeout(300); await p.keyboard.press('1'); await t.click(-20, 0, 5.7);
+    const len = async () => parseInt(await p.textContent('.licznik:has(#wd0p) b')), bends = () => t.ev(() => [...traffix.net.segs.values()][0].bends); const l0 = await len(); t.ok(l0 > 80, `panel pokazuje długość wiaduktu (${l0} m)`);
+    t.ok((await p.locator('#nums .nr').allTextContents()).join() === '1,2,3' && (await p.locator('.luk .nr').allTextContents()).join() === '1,2,3', 'te same numery punktów na mapie i w panelu');
+    await t.move(90, 0); t.ok((await p.locator('.luk.hot .nr').textContent()) === '3', 'wskazanie punktu na mapie podświetla go w panelu'); await p.hover('.luk >> nth=0'); await p.waitForTimeout(150); t.ok((await p.locator('#nums .nr.hot').textContent()) === '1' && (await p.locator('.luk.hot .nr').allTextContents()).join() === '1', 'wskazanie punktu w panelu podświetla go na mapie'); await t.shot('numery');
+    await t.drag([-49, 0, 2.6], [-119, 4, 2.6]); const l1 = await len(); t.ok(Math.abs(l1 - l0 - 70) < 5, `przeciągnięcie początku wydłuża wiadukt (${l1} m)`); await t.shot('dluzszy');
+    await p.keyboard.press('Control+z'); t.ok((await len()) === l0, 'cofnięcie przywraca długość'); await p.click('#wd0p'); t.ok((await len()) === l0 + 10, 'długość w panelu');
+    await t.drag([95, 0], [130, 3]); const b = await bends(); t.ok(b.every((q) => Math.abs(q.z) < 0.01) && b[b.length - 1].x > 120, 'przesuwany punkt trzyma się prostej');
+    await p.mouse.click(...(await t.at(60, 85))); await p.waitForTimeout(150); await t.drag([60, 50], [180, 1]); t.ok(await t.ev(() => traffix.net.segs.size === 3 && [...traffix.net.nodes.keys()].some((k) => traffix.net.arms(k).length === 3)), 'wolny koniec podłączony do drogi'); await t.shot('polaczone');
   }),
   session(browser, 'edytor', async (t) => {
     const { p } = t; await free(t);
