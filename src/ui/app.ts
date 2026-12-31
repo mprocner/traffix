@@ -13,7 +13,7 @@ import { CapacityTest } from '../sim/capacity';
 import { DT, Sim, type Demand } from '../sim/sim';
 import { Editor, type Limits, type Tool } from '../tools/editor';
 import { h, icon, mln, nf } from './dom';
-import { allAux, AUX, auxInfo, srcId } from '../core/aux';
+import { allAux, AUX, auxInfo, auxSpots, auxWhy, freshAux, srcId, usual } from '../core/aux';
 import { chainOf, resizeViaduct, viaducts } from '../core/viaduct';
 import { orphanSigns, signSpot, type SignDesign } from '../core/sign';
 import { turboMinR, turboShifts } from '../core/turbo';
@@ -84,10 +84,11 @@ export class App {
   // ---- zmiany w projekcie ----
   commit(fn: (n: Network) => string | undefined): boolean {
     if (this.locked) return false;
-    const before = JSON.stringify(this.net.toJSON()), c0 = this.net.cost();
+    const before = JSON.stringify(this.net.toJSON()), c0 = this.net.cost(), spots = auxSpots(this.net);
     const back = (err: string) => { this.net.load(JSON.parse(before)); this.toast(err); this.editor.touch(); this.drawSide(); return false; };
     try {
       const err = fn(this.net); if (err) return back(err);
+      if (this.editor.aux) { const drop = freshAux(this.net, spots); if (this.net.cost() > this.limits.budget) drop(); }
       const c = this.net.cost();
       if (c > this.limits.budget + 1e-6 && c > c0) return back(`Budżet nie wystarczy: brakuje ${mln(c - this.limits.budget)} mln zł.`);
       const hit = blockedProps(this.net), b = hit.find((p) => p.locked && isBuilding(p.kind));
@@ -274,7 +275,7 @@ export class App {
       this.limits.maxH > 0 ? this.stepper('wys', 'Wysokość (Q / E)', `${e.height.toLocaleString('pl-PL')} m`, e.height > 0 ? () => e.setHeight(e.height - 0.5) : null, e.height < this.limits.maxH ? () => e.setHeight(e.height + 0.5) : null) : null,
       this.limits.maxH > 0 ? h('div.rzad', {}, [0, 6, 12, 18].filter((x) => x <= this.limits.maxH + 1).map((x) => Math.min(x, this.limits.maxH)).map((x) => h('button', { class: e.height === x ? 'wl' : '', onclick: () => e.setHeight(x) }, x ? `${x} m` : 'Ziemia'))) : null,
       this.slider('promien', 'Promień łuku', e.radius, 0, 300, 5, (v) => (v ? `${v} m` : 'auto'), (v) => { e.radius = v ? Math.max(8, v) : 0; e.touch(); }, true),
-      s.type === 'lacznica' && this.limits.roads.includes('ekspres') ? h('label.znacznik', {}, h('input#autopas', { type: 'checkbox', checked: e.aux, onchange: (ev: Event) => { e.aux = (ev.target as HTMLInputElement).checked; up(); } }), h('span', {}, 'Dodaj pas włączania i wyłączania')) : null,
+      s.type === 'lacznica' ? h('label.znacznik', {}, h('input#autopas', { type: 'checkbox', checked: e.aux, onchange: (ev: Event) => { e.aux = (ev.target as HTMLInputElement).checked; up(); } }), h('span', {}, 'Dodaj pas włączania i wyłączania')) : null,
       h('p.opis', {}, `Około ${mln(per * 100)} mln zł za 100 m${this.limits.maxH ? `, na estakadzie ${mln(per * 100 * COST.bridge)}` : ''}.`),
       h('p.opis', {}, 'Klikaj kolejne punkty. Dwuklik lub Enter kończy, Esc przerywa, Backspace cofa punkt. Kliknięcie w istniejącą drogę od razu ją podłącza.'),
       e.pts.length > 1 ? h('button.glowny', { onclick: () => e.finish() }, 'Zakończ drogę') : null];
@@ -290,11 +291,12 @@ export class App {
   private auxBox(id: number, only?: number) {
     const n = this.net, s = n.segs.get(id); if (!s || s.locked) return [];
     return ([0, 1] as const).flatMap((end) => {
-      const i = only === undefined || (end ? s.b : s.a) === only ? auxInfo(n, s, end) : undefined; if (!i) return [];
+      const i = only === undefined || (end ? s.b : s.a) === only ? auxInfo(n, s, end) : undefined; if (!i) { const why = only === undefined ? auxWhy(n, s, end) : undefined; return why ? [h('p.opis', {}, why)] : []; }
       const key = end ? 'auxB' as const : 'auxA' as const, name = i.kind === 'in' ? 'Pas włączania' : 'Pas wyłączania'; let cost = 0;
       if (i.want) { const t = n.clone(); t.segs.get(id)![key] = undefined; cost = n.cost() - t.cost(); }
       const set = (v: number) => this.commit((m) => { m.segs.get(id)![key] = v ? Math.max(AUX.min, v) : undefined; return undefined; });
       return [this.slider(`pas${id}${end}`, name, i.want, 0, AUX.max, 20, (v) => (v ? `${Math.max(AUX.min, v)} m` : 'brak'), set),
+        i.want || i.own ? null : h('button.mini', { id: `dodajpas${id}${end}`, onclick: () => set(usual(i.kind, i.main.seg) || AUX.min) }, i.kind === 'in' ? 'Dodaj pas włączania' : 'Dodaj pas wyłączania'),
         h('p.opis', {}, !i.want ? (i.kind === 'in' ? 'Bez pasa auta wjeżdżają prosto w ruch na drodze głównej.' : 'Bez pasa zjeżdżający zwalniają na drodze głównej.') : !i.len ? 'Nie mieści się: do następnego węzła jest za blisko.' : i.weave ? `Łączy się z pasem sąsiedniej łącznicy w jeden pas przeplatania, ${Math.round(i.len)} m.` : i.len < i.want - 20 ? `Mieści się tylko ${Math.round(i.len)} m. Koszt ${mln(cost)} mln zł.` : `Koszt ${mln(cost)} mln zł.`)];
     });
   }
@@ -306,11 +308,10 @@ export class App {
     const mx = Math.min(this.limits.maxLanes, c.maxLanes), chg = (k: 'f' | 'r', d: number) => () => up((q) => { if (d > 0) q[k].push(0); else q[k].pop(); q[k].fill(0); });
     const angle = (end: 0 | 1) => { const p = g.path.at(end ? g.path.length : 0), d = end ? 1 : -1; return Math.atan2(p.dz * d, p.dx * d); };
     const lanes = (k: 'f' | 'r') => {
-      const node = this.built.nodes.get(k === 'f' ? s.b : s.a)!, dir = this.built.dirs.get(k === 'r' ? id * 2 + 1 : (this.built.last.get(id) ?? id) * 2), poss = new Set(node.conns.filter((q) => q.from.dir === dir).map((q) => q.turn));
-      for (const a of node.arms) if (srcId(a.seg) !== id && a.nOut) { let d = a.ang - angle(k === 'f' ? 1 : 0); while (d > Math.PI) d -= 2 * Math.PI; while (d <= -Math.PI) d += 2 * Math.PI; poss.add((Math.abs(d) < 0.6 ? S : d > 0 ? R : L) as Turn); }
-      return h('div.pasy', {}, h('span', {}, `Jadący na ${toward(angle(k === 'f' ? 1 : 0))}`), node.kind !== 'cross' ? h('small', {}, 'Strzałki ustawia się tylko przed skrzyżowaniem.') : dir?.lanes.some((l) => l.guide) ? h('small', {}, 'Przed rondem turbinowym strzałki wynikają z układu spirali.') : null,
-        node.kind === 'cross' && this.has('lanes') ? h('div.rzadpasow', {}, s[k].map((mask, i) => h('div.pas', {}, ([L, S, R] as Turn[]).map((t) => { const eff = dir?.lanes[i]?.guide || mask || dir?.lanes[i]?.turns || 0; return h('button', { id: `st${k}${i}${t}`, disabled: !poss.has(t) || dir?.lanes.some((l) => l.guide), class: eff & t ? (mask ? 'wl' : 'auto') : '', 'aria-label': `Pas ${i + 1}, ${t === L ? 'w lewo' : t === S ? 'prosto' : 'w prawo'}`, onclick: () => up((q) => { const all = dir!.lanes.slice(0, q[k].length).map((l) => l.turns); if (q[k].every((v) => !v)) q[k] = all; const v = (q[k][i] || all[i]) ^ t; if (v) q[k][i] = v; }) }, h('span', {}, t === L ? '↰' : t === S ? '↑' : '↱')); })))) : null,
-        node.kind === 'cross' && s[k].some((v) => v) ? h('button.mini', { onclick: () => up((q) => { q[k].fill(0); }) }, 'Strzałki automatyczne') : null);
+      const dir = this.built.dirs.get(k === 'r' ? id * 2 + 1 : (this.built.last.get(id) ?? id) * 2), av = dir?.avail ?? 0, pick = [L, S, R].filter((t) => av & t).length > 1, join = dir?.joins, turbo = dir?.lanes.some((l) => l.guide);
+      return h('div.pasy', {}, h('span', {}, `Jadący na ${toward(angle(k === 'f' ? 1 : 0))}`), turbo ? h('small', {}, 'Przed rondem turbinowym strzałki wynikają z układu spirali.') : !pick ? h('small', {}, join ? 'Auta włączają się tylko zgodnie z prądem ruchu.' : 'Tu jest tylko jeden kierunek jazdy.') : join ? h('small', {}, 'Od razu ustawione tylko włączanie się z prądem. Skręt przez ruch możesz dodać strzałką.') : null,
+        (pick || turbo) && this.has('lanes') ? h('div.rzadpasow', {}, s[k].map((mask, i) => h('div.pas', {}, ([L, S, R] as Turn[]).map((t) => { const eff = dir?.lanes[i]?.guide || mask || dir?.lanes[i]?.turns || 0; return h('button', { id: `st${k}${i}${t}`, disabled: !(av & t) || turbo, class: eff & t ? (mask ? 'wl' : 'auto') : '', 'aria-label': `Pas ${i + 1}, ${t === L ? 'w lewo' : t === S ? 'prosto' : 'w prawo'}`, onclick: () => up((q) => { const all = dir!.lanes.slice(0, q[k].length).map((l) => l.turns); if (q[k].every((v) => !v)) q[k] = all; const v = (q[k][i] || all[i]) ^ t; if (v) q[k][i] = v; }) }, h('span', {}, t === L ? '↰' : t === S ? (join ? '↗' : '↑') : '↱')); })))) : null,
+        pick && s[k].some((v) => v) ? h('button.mini', { onclick: () => up((q) => { q[k].fill(0); }) }, 'Strzałki automatyczne') : null);
     };
     return [...head, s.ring ? null : this.types(s.type, (t) => up((q) => { q.type = t; const k = ROADS[t].maxLanes; q.f.length = Math.min(q.f.length, k); q.r.length = Math.min(q.r.length, k); })),
       this.stepper('sf', `Pasy na ${toward(angle(1))}`, String(s.f.length), s.f.length > 1 ? chg('f', -1) : null, s.f.length < mx ? chg('f', 1) : null), s.ring ? null : this.stepper('sr', `Pasy na ${toward(angle(0))}`, s.r.length ? String(s.r.length) : 'brak', s.r.length ? chg('r', -1) : null, s.r.length < mx ? chg('r', 1) : null),
@@ -325,7 +326,7 @@ export class App {
   private nodePanel(id: number) {
     const n = this.net, q0 = n.nodes.get(id), nb = this.built.nodes.get(id); if (!q0 || !nb) return null;
     const q = q0;
-    if (nb.arms.length < 3 || nb.kind !== 'cross') return [h('h3', {}, nb.arms.length < 3 ? 'Punkt drogi' : 'Rozjazd'), h('p.opis', {}, nb.arms.length < 3 ? 'Przeciągnij, żeby przesunąć połączenie dróg.' : 'Jezdnie dzielą się lub łączą bez skrzyżowania. Światła i znaki nie są tu potrzebne.'), ...n.arms(id).flatMap((a) => this.auxBox(a.id, id)), nb.arms.length > 2 && this.has('signals') ? h('button', { onclick: () => this.commit((m) => { m.nodes.get(id)!.signals = true; return undefined; }) }, `Postaw światła (${mln(COST.signals)} mln zł)`) : null, h('button.grozny', { onclick: () => this.editor.remove({ kind: 'node', id }) }, 'Usuń z drogami')];
+    if (nb.arms.length < 3 || nb.kind !== 'cross') return [h('h3', {}, nb.arms.length < 3 ? 'Punkt drogi' : 'Rozjazd'), h('p.opis', {}, nb.arms.length < 3 ? 'Przeciągnij, żeby przesunąć połączenie dróg.' : 'Jezdnie dzielą się lub łączą bez skrzyżowania. Światła i znaki nie są tu potrzebne. Kierunki na pasach ustawisz po kliknięciu drogi.'), ...n.arms(id).flatMap((a) => this.auxBox(a.id, id)), nb.arms.length > 2 && this.has('signals') ? h('button', { onclick: () => this.commit((m) => { m.nodes.get(id)!.signals = true; return undefined; }) }, `Postaw światła (${mln(COST.signals)} mln zł)`) : null, h('button.grozny', { onclick: () => this.editor.remove({ kind: 'node', id }) }, 'Usuń z drogami')];
     const set = (sig: boolean) => this.commit((m) => { const k = m.nodes.get(id)!; k.signals = sig || undefined; if (!sig) k.prog = undefined; return undefined; });
     const sg = (arm: (typeof nb.arms)[0], v: Sign) => this.commit((m) => { const s = m.segs.get(srcId(arm.seg))!; if (arm.end) s.signB = v; else s.signA = v; return undefined; });
     const onRing = nb.arms.some((a) => a.seg.ring);

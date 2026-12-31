@@ -55,6 +55,12 @@ await Promise.all([
     t.ok((await p.textContent('#side')).includes('Pas włączania'), 'suwak w panelu łącznicy'); await set(320); t.ok((await ramp('auxB')) === 320 && (await t.n()).cost > c, 'dłuższy pas kosztuje więcej');
     await set(0); t.ok((await ramp('auxB')) === undefined && (await t.n()).cost < c, 'pas można usunąć'); await p.keyboard.press('Control+z'); t.ok((await ramp('auxB')) === 320, 'cofnięcie przywraca pas');
     await t.ev(() => { const g = traffix, m = [...g.net.segs.values()].find((s) => s.type === 'ekspres' && g.net.nodes.get(s.b).x > 400); g.editor.select({ kind: 'seg', id: m.id }); }); t.ok((await p.textContent('#side')).includes('Droga ekspresowa'), 'droga z pasem ma zwykły panel'); await t.shot('droga');
+    // droga główna bez bariery: łącznica od razu tylko z prądem, a strzałki da się zmienić
+    await t.ev(() => { const g = traffix; g.commit((n) => { for (const s of [...n.segs.values()]) n.remove(s.id); n.addRoad([{ x: -450, z: 0, h: 0 }, { x: 450, z: 0, h: 0 }], { type: 'lacznica', f: 2, r: 2 }, g.limits.plot); }); g.editor.spec = { type: 'lacznica', f: 1, r: 0 }; g.editor.setTool('road'); });
+    await t.click(-60, 90); await t.click(-40, 28); await t.click(30, 0); t.ok((await ramp('auxB')) === 140, 'pas włączania także przy wolniejszej drodze');
+    const id2 = await ramp('id'), outs = () => t.ev((id) => new Set([...traffix.built.dirs.get(id * 2).lanes].flatMap((l) => l.conns.map((c) => c.to.dir.key))).size, id2); await p.keyboard.press('1'); await t.ev((id) => traffix.editor.select({ kind: 'seg', id }), id2);
+    t.ok((await outs()) === 1 && (await p.locator('.rzadpasow button.auto').count()) === 1, 'nowa łącznica od razu tylko z prądem'); await p.click('#stf01'); t.ok((await outs()) === 2, 'skręt przez ruch można dodać strzałką'); await p.click('text=Strzałki automatyczne'); t.ok((await outs()) === 1, 'powrót do ustawień automatycznych'); await t.shot('strzalki');
+    await p.evaluate((id) => { const e = document.getElementById(id); e.value = 0; e.dispatchEvent(new Event('change')); }, `pas${id2}1`); await p.click(`#dodajpas${id2}1`); t.ok((await ramp('auxB')) === 140, 'przycisk dodaje pas włączania');
   }),
   session(browser, 'wiadukt', async (t) => {
     const { p } = t; await free(t);

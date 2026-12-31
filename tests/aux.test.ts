@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { allAux, autoAux, AUX, auxInfo, auxSpans, auxSpot, expand } from '../src/core/aux';
+import { allAux, AUX, auxInfo, auxSpans, auxSpot, auxSpots, auxWhy, expand, freshAux } from '../src/core/aux';
 import { build } from '../src/core/build';
 import { Network, type DrawPoint } from '../src/core/network';
 import type { RoadType, Seg } from '../src/core/types';
@@ -10,7 +10,7 @@ import { overlaps } from './util';
 
 const P = (x: number, z: number, h = 0): DrawPoint => ({ x, z, h });
 function road(n: Network, type: RoadType, f: number, r: number, ...pts: DrawPoint[]) { const q = n.addRoad(pts, { type, f, r }); if (!q.ok) throw new Error(q.err); return q.segs; }
-const ramps = (n: Network) => [...n.segs.values()].filter((s) => s.type === 'lacznica');
+const ramps = (n: Network) => [...n.segs.values()].filter((s) => s.type === 'lacznica' && !s.r.length);
 const at = (n: Network, x: number, z: number) => [...n.nodes.values()].find((q) => Math.hypot(q.x - x, q.z - z) < 2)!.id;
 /** Ekspresówka zachód-wschód; wjazd w x = 0 i opcjonalnie zjazd w x = d, oba po południowej stronie. */
 function net(d = 0, main: RoadType = 'ekspres') {
@@ -21,19 +21,39 @@ function net(d = 0, main: RoadType = 'ekspres') {
 const entry = (n: Network) => ramps(n)[0], exit = (n: Network) => ramps(n)[1];
 
 describe('pasy włączania i wyłączania', () => {
-  it('miejsce na pas jest tylko z prawej strony szybkiej drogi', () => {
+  it('miejsce na pas jest tylko z prawej strony drogi, każdego rodzaju', () => {
     const n = net(400); expect(auxSpot(n, entry(n), 1)?.kind).toBe('in'); expect(auxSpot(n, exit(n), 0)?.kind).toBe('out');
     expect(auxSpot(n, entry(n), 0)).toBeUndefined();
-    const slow = net(0, 'aleja'); expect(auxSpot(slow, entry(slow), 1)).toBeUndefined();
+    for (const t of ['ulica', 'aleja', 'lacznica'] as const) { const m = net(0, t); expect(auxSpot(m, entry(m), 1)?.kind).toBe('in'); }
     const lone = new Network(); road(lone, 'ekspres', 2, 0, P(-500, 0), P(500, 0)); road(lone, 'lacznica', 1, 0, P(-140, -160), P(-90, -30), P(0, 0)); expect(auxSpot(lone, entry(lone), 1)).toBeUndefined();
   });
 
   it('nowa łącznica dostaje pasy sama, chyba że ma już własny pas', () => {
-    const n = net(); autoAux(n, [P(-140, 160), P(0, 0)], [entry(n).id]); expect(entry(n).auxB).toBe(AUX.in); expect(entry(n).auxA).toBeUndefined();
+    const n = net(); const undo = freshAux(n, new Map()); expect(entry(n).auxB).toBe(AUX.in); expect(entry(n).auxA).toBeUndefined();
+    undo(); expect(entry(n).auxB).toBeUndefined(); freshAux(n, auxSpots(n)); expect(entry(n).auxB).toBeUndefined(); // usuniętego pasa nie dodaje drugi raz
     const own = new Network(); road(own, 'ekspres', 2, 2, P(-700, 0), P(0, 0)); road(own, 'ekspres', 3, 2, P(0, 0), P(300, 0)); road(own, 'ekspres', 2, 2, P(300, 0), P(700, 0)); road(own, 'lacznica', 1, 0, P(-140, 160), P(-90, 30), P(0, 0));
     allAux(own); expect(entry(own).auxB).toBeUndefined();
   });
 
+  it('z łącznicy jedzie się tylko z prądem, a skręt przez ruch trzeba włączyć', () => {
+    for (const t of ['krajowa', 'lacznica', 'ekspres'] as const) {
+      const n = net(0, t), to = () => [...new Set(build(n).dirs.get(entry(n).id * 2)!.lanes.flatMap((l) => l.conns.map((c) => c.to.dir.to)))], W = at(n, -700, 0), E = at(n, 900, 0); expect(to()).toEqual([E]);
+      const av = build(n).dirs.get(entry(n).id * 2)!.avail!; expect(av).toBe(t === 'ekspres' ? 2 : 3); entry(n).f = [3]; expect(to().includes(W)).toBe(t !== 'ekspres'); entry(n).f = [1]; if (t !== 'ekspres') expect(to()).toEqual([W]);
+    }
+  });
+  it('mówi, dlaczego pasa nie da się dodać', () => {
+    const n = net(), why = (m: Network) => auxWhy(m, entry(m), 1); expect(why(n)).toBeUndefined(); expect(auxWhy(n, entry(n), 0)).toBeUndefined();
+    n.nodes.get(entry(n).b)!.signals = true; expect(why(n)).toContain('światłami');
+    const steep = new Network(); road(steep, 'krajowa', 2, 2, P(-500, 0), P(500, 0)); road(steep, 'lacznica', 1, 0, P(0, 160), P(0, 0)); expect(why(steep)).toContain('łagodnego');
+    const left = new Network(); road(left, 'ekspres', 2, 0, P(-500, 0), P(500, 0)); road(left, 'lacznica', 1, 0, P(-140, -160), P(-90, -30), P(0, 0)); expect(why(left)).toContain('prawej');
+  });
+  it('długie zwężenie opróżnia zanikający pas, a prosto jadący trzymają swoje pasy', () => {
+    for (const t of ['krajowa', 'aleja'] as const) {
+      const n = new Network(); road(n, t, 3, 2, P(-500, 0), P(0, 0)); road(n, t, 2, 2, P(0, 0), P(500, 0)); const b = build(n), W = at(n, -500, 0), E = at(n, 500, 0);
+      expect(b.conns.filter((c) => c.from.dir.lanes.length === 3).map((c) => [c.from.idx, c.to.idx, !!c.drop])).toEqual([[0, 0, false], [1, 1, false], [2, 1, true]]);
+      const r = new CapacityTest(b, [{ from: W, to: E, q: 3600 }], { warm: 120, measure: 300, seed: 2, heavy: 0.1 }).run(); expect(r.vph).toBeGreaterThan(3000); expect(r.removed).toBe(0);
+    }
+  });
   it('dzieli jezdnię na części i nie zmienia sieci gracza', () => {
     const n = net(); entry(n).auxB = 220; const before = JSON.stringify(n.toJSON()), v = expand(n), b = build(n);
     expect(JSON.stringify(n.toJSON())).toBe(before);

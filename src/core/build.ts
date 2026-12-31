@@ -15,7 +15,7 @@ export interface Arm {
   /** szerokość na prawo / lewo od osi, patrząc na zewnątrz */ wr: number; wl: number;
   cut: number; ox: number; oz: number; ramp: boolean; level: number; stop: boolean;
 }
-export interface Dir { key: number; seg: Seg; rev: boolean; from: number; to: number; lanes: LaneB[]; vlim: number; len: number; outs: Conn[]; /** pasy rozdzielone separatorem, bez zmiany pasa */ fixed?: boolean }
+export interface Dir { key: number; seg: Seg; rev: boolean; from: number; to: number; lanes: LaneB[]; vlim: number; len: number; outs: Conn[]; /** pasy rozdzielone separatorem, bez zmiany pasa */ fixed?: boolean; /** kierunki, które da się tu wybrać strzałkami */ avail?: number; /** wjazd łącznicą na jezdnię główną */ joins?: boolean }
 export interface LaneB { id: number; dir: Dir; idx: number; line: Line; v: Float32Array; conns: Conn[]; feeders: Conn[]; mask: number; turns: number; /** kierunki, w których pas prowadzi za rondem turbinowym */ guide?: number }
 export interface Conflict { o: Conn; a0: number; a1: number; b0: number; b1: number; merge: boolean; /** -1 ustępuję, 1 mam pierwszeństwo, 0 kto pierwszy */ pr: -1 | 0 | 1 }
 export interface Conn { id: number; node: number; from: LaneB; to: LaneB; turn: Turn; line: Line; v: Float32Array; key: string; conf: Conflict[]; sib: { o: Conn; div: number }[]; level: number; stop: boolean; signal: boolean; flow: boolean; /** pas włączania się kończy: tu wjeżdża tylko ten, kto nie zdążył zmienić pasa */ drop?: boolean }
@@ -286,12 +286,15 @@ function connectNode(nb: NodeB, all: Conn[], turbo?: boolean) {
     const outs = nb.arms.filter((o) => o !== arm && o.outDir && sideOK(arm, o)).map((o) => ({ o, rel: normAngle(o.ang - arm.ang - Math.PI) })).filter((q) => Math.abs(q.rel) < 2.9);
     if (!outs.length) continue;
     const cls = classify(outs.map((q) => q.rel));
-    const cnt = (t: Turn) => outs.reduce((s, q, i) => s + (cls[i] === t ? q.o.nOut : 0), 0);
-    const avail = cls.reduce((s, t) => s | t, 0), n = d.lanes.length;
+    // na rozjeździe auta same jadą tylko z prądem; ostry nawrót przez ruch trzeba włączyć strzałką
+    const soft = outs.map((q) => !flow || Math.abs(q.rel) < 1.25), any = soft.some((v) => v), sharp = (i: number) => any && !soft[i], shared = (i: number) => cls.some((t, k) => t === cls[i] && !sharp(k));
+    const cnt = (t: Turn) => outs.reduce((s, q, i) => s + (cls[i] === t && !sharp(i) ? q.o.nOut : 0), 0);
+    const avail = cls.reduce((s, t, i) => (sharp(i) && shared(i) ? s : s | t), 0), n = d.lanes.length;
+    d.avail = avail; d.joins = flow && !!nb.main && !nb.main.includes(arm);
     const auto = autoArrows(n, cnt(L), cnt(S), cnt(R), flow, !!arm.seg.ring);
     d.lanes.forEach((l, i) => { l.turns = l.mask & avail || auto[i]; });
     outs.forEach(({ o, rel }, k) => {
-      const turn = cls[k], src = d.lanes.filter((l) => l.turns & turn), tgt = o.outDir!.lanes, M = tgt.length;
+      const turn = cls[k], src = sharp(k) ? (shared(k) ? [] : d.lanes.filter((l) => l.mask & turn)) : d.lanes.filter((l) => l.turns & turn), tgt = o.outDir!.lanes, M = tgt.length;
       if (!src.length) return;
       if (turn === R && !flow) src.slice().reverse().forEach((l, j) => add(l, tgt[M - 1 - Math.min(j, M - 1)], turn, arm));
       else if (turn === L && !flow) src.forEach((l, j) => add(l, tgt[Math.min(j, M - 1)], turn, arm));
@@ -307,16 +310,19 @@ function connectNode(nb: NodeB, all: Conn[], turbo?: boolean) {
         const latT = tgt.map((l) => { const [x, z] = pos(l, false); const raw = (x - ox) * -dz + (z - oz) * dx; return raw - Math.tan(clamp(rel, -0.7, 0.7)) * ahead * 0.5; });
         void ex; void ez; void mid;
         const K = src.length; let bo = 0, bc = Infinity;
+        // jezdnie dwukierunkowe mają wspólną oś, więc liczy się numer pasa od środka, a nie szerokość pasa zieleni
+        const axis = flow && nb.main?.includes(arm) && nb.main.includes(o) && arm.nIn > 0 && arm.nOut > 0 && o.nIn > 0 && o.nOut > 0;
         for (let off = -Math.max(0, K - M); off <= Math.max(0, M - K); off++) {
           let c = 0;
-          for (let i = 0; i < K; i++) c += Math.abs(latS[i] - latT[clamp(i + off, 0, M - 1)]);
+          for (let i = 0; i < K; i++) c += axis ? Math.abs(src[i].idx - clamp(i + off, 0, M - 1)) : Math.abs(latS[i] - latT[clamp(i + off, 0, M - 1)]);
           if (c < bc - 1e-6) { bc = c; bo = off; }
         }
         src.forEach((l, i) => add(l, tgt[clamp(i + bo, 0, M - 1)], turn, arm));
       }
     });
   }
-  if (flow) for (const c of nb.conns) if (c.from.dir.seg.src !== undefined && c.from.idx >= c.to.dir.lanes.length && c.turn === S) c.drop = true;
+  // zwężenie: skrajny pas zanika, gdy jest czas go opuścić; tuż za światłami lepiej działa zwykły zamek
+  if (flow) for (const c of nb.conns) if ((c.from.dir.seg.src !== undefined || (nb.arms.length === 2 && c.from.dir.len >= 150)) && c.from.idx >= c.to.dir.lanes.length && c.turn === S) c.drop = true;
   // wolne pasy docelowe: poszerzenie jezdni i wybór pasa przy wjeździe na rondo
   for (const arm of nb.arms) {
     const t = arm.outDir?.lanes;

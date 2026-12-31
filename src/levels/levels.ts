@@ -148,7 +148,7 @@ export const LEVELS: Level[] = [
   {
     id: 'mistrzejowice', name: 'Finał: Mistrzejowice', brief: 'Zadanie wzorowane na krakowskim węźle: obwodnica S52, odejście S7 na północ i miejska aleja tuż obok. Trzy poziomy i mało miejsca.',
     tips: ['Najpierw przeprowadź obwodnicę, potem relacje z S7, na końcu miasto.', 'Lewe relacje z S7 krzyżują się ze sobą nad obwodnicą, więc jedna musi iść na trzecim poziomie.', 'Między oboma węzłami zostaw dodatkowy pas na przeplatanie.'],
-    plot: p12, budget: 210, need: 5400, fast: 5700, thrift: 175, heavy: 0.1,
+    plot: p12, budget: 210, need: 5400, fast: 5650, thrift: 175, heavy: 0.1,
     portals: [side('W', p12, 60, 'Balice S52', ex), side('E', p12, 60, 'Nowa Huta S7', ex), side('N', p12, -255, 'Warszawa S7', ex), side('N', p12, 300, 'Batowice', al), side('S', p12, 300, 'Mistrzejowice', al)],
     demand: [['Balice S52', 'Nowa Huta S7', 1000], ['Nowa Huta S7', 'Balice S52', 1000], ['Warszawa S7', 'Nowa Huta S7', 800], ['Nowa Huta S7', 'Warszawa S7', 800], ['Warszawa S7', 'Balice S52', 600], ['Balice S52', 'Warszawa S7', 600], ['Mistrzejowice', 'Balice S52', 200], ['Balice S52', 'Mistrzejowice', 200], ['Mistrzejowice', 'Warszawa S7', 150], ['Warszawa S7', 'Mistrzejowice', 150], ['Mistrzejowice', 'Batowice', 250], ['Batowice', 'Mistrzejowice', 250], ['Batowice', 'Balice S52', 100], ['Mistrzejowice', 'Nowa Huta S7', 150], ['Nowa Huta S7', 'Mistrzejowice', 150]],
     roads: ['ulica', 'aleja', 'krajowa', 'lacznica', 'ekspres'], tools: T8, maxH: 16, maxLanes: 5, unlocks: 'Wszystko',

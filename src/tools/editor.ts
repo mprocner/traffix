@@ -1,5 +1,5 @@
 import * as THREE from 'three';
-import { autoAux } from '../core/aux';
+import { auxSpots, freshAux } from '../core/aux';
 import { ROADS } from '../core/catalog';
 import { alignment, heightProfile, normAngle, type Path } from '../core/curve';
 import { blockedProps, isBuilding, propDist } from '../core/footprint';
@@ -296,7 +296,7 @@ export class Editor {
   finish() {
     const pts = this.pts.slice(); this.pts = [];
     if (pts.length < 2) { this.touch(); return; }
-    const ok = this.host.commit((n) => { const r = n.addRoad(pts, this.spec, this.host.limits.plot); if (r.ok && this.aux) autoAux(n, pts, r.segs); return r.ok ? undefined : r.err; });
+    const ok = this.host.commit((n) => { const r = n.addRoad(pts, this.spec, this.host.limits.plot); return r.ok ? undefined : r.err; });
     if (!ok) this.pts = pts.slice(0, -1); // można poprawić ostatni punkt
     this.touch(); this.host.changed();
   }
@@ -363,7 +363,7 @@ export class Editor {
     const t = net.clone(), c0 = t.cost(), r = t.addRoad(pts, this.spec, limits.plot);
     let err = r.ok ? '' : r.err, cost = 0;
     if (r.ok) {
-      if (this.aux) autoAux(t, pts, r.segs);
+      if (this.aux) { const undo = freshAux(t, auxSpots(net)); if (t.cost() > limits.budget) undo(); }
       cost = t.cost() - c0;
       if (t.cost() > limits.budget) err = `Brakuje ${(t.cost() - limits.budget).toFixed(1).replace('.', ',')} mln zł`;
       const b = blockedProps(t, r.segs).find((p) => p.locked && isBuilding(p.kind)); if (b) err = `Na trasie stoi: ${propDef(b.kind)?.name ?? 'budynek'}`;
@@ -393,7 +393,7 @@ export class Editor {
   private dragGhost(geo: Geo): { text: string; bad?: boolean } | null {
     const d = this.drag!, n = this.host.net, { x, z } = d.to!, num = (v: number) => v.toFixed(1).replace('.', ',');
     if (d.what === 'prop') { this.annulus(geo, { x, z, h: 0 }, 2, 3, C.ok); return null; }
-    const t = n.clone(); let err = this.applyDrag(t, d); const cost = t.cost();
+    const t = n.clone(); let err = this.applyDrag(t, d); if (!err && this.aux && d.what !== 'span') { const undo = freshAux(t, auxSpots(n)); if (t.cost() > this.host.limits.budget) undo(); } const cost = t.cost();
     if (!err && cost > this.host.limits.budget && cost > n.cost()) err = `Brakuje ${num(cost - this.host.limits.budget)} mln zł`;
     if (!err) { const b = blockedProps(t).find((p) => p.locked && isBuilding(p.kind)); if (b) err = `Na trasie stoi: ${propDef(b.kind)?.name ?? 'budynek'}`; }
     const col = err ? C.bad : C.ok, price = `koszt ${num(cost)} mln zł`;

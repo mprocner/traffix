@@ -1,6 +1,6 @@
 import { ROADS } from './catalog';
 import { normAngle } from './curve';
-import type { DrawPoint, Network } from './network';
+import type { Network } from './network';
 import type { Seg } from './types';
 
 /** Koniec odcinka widziany z węzła. */
@@ -37,9 +37,10 @@ function endsAt(net: Network, node: number): End[] {
 }
 
 export interface AuxSpot { kind: 'in' | 'out'; /** koniec jezdni głównej, przy którym leży pas */ main: End; /** gracz sam poszerzył tu drogę, więc łącznica ma już własny pas */ own: boolean }
-const wide = (s: Seg) => ROADS[s.type].v >= 80 && !s.ring;
+/** Domyślna długość zależy od prędkości na jezdni głównej; na ulicach miejskich pas dodaje się tylko ręcznie. */
+export function usual(kind: 'in' | 'out', main: Seg) { const v = main.v || ROADS[main.type].v; return v >= 100 ? AUX[kind] : v >= 80 ? (kind === 'in' ? 180 : 140) : v >= 60 ? (kind === 'in' ? 140 : 100) : 0; }
 
-/** Miejsce na pas włączania lub wyłączania przy końcu łącznicy; tylko z prawej strony szybkiej drogi. */
+/** Miejsce na pas włączania lub wyłączania przy końcu łącznicy; tylko z prawej strony jezdni głównej. */
 export function auxSpot(net: Network, ramp: Seg, end: 0 | 1): AuxSpot | undefined {
   if (ramp.ring || (ramp.f.length && ramp.r.length)) return undefined;
   const id = end ? ramp.b : ramp.a, node = net.nodes.get(id)!; if (node.signals) return undefined;
@@ -47,9 +48,22 @@ export function auxSpot(net: Network, ramp: Seg, end: 0 | 1): AuxSpot | undefine
   const pair = mainPair(arms), x = arms.find((a) => a.seg === ramp && a.end === end)!;
   if (!pair || pair.includes(x) || !smooth(arms, pair)) return undefined;
   const near = pair.reduce((a, b) => (Math.abs(normAngle(x.ang - a.ang)) < Math.abs(normAngle(x.ang - b.ang)) ? a : b)), far = pair[0] === near ? pair[1] : pair[0], out = x.nOut > 0;
-  if (!wide(near.seg) || !wide(far.seg) || !(out ? far.nIn && near.nOut : far.nOut && near.nIn)) return undefined;
+  if (near.seg.ring || far.seg.ring || !(out ? far.nIn && near.nOut : far.nOut && near.nIn)) return undefined;
   const travel = far.ang + (out ? Math.PI : 0); // kierunek jazdy na jezdni głównej
   return Math.sin(x.ang - travel) > 0 ? { kind: out ? 'out' : 'in', main: far, own: out ? far.nIn > near.nOut : far.nOut > near.nIn } : undefined;
+}
+
+/** Dlaczego przy końcu łącznicy nie da się dodać pasa. Pusto, gdy się da albo gdy łącznica nie dochodzi tu z boku do jezdni głównej. */
+export function auxWhy(net: Network, ramp: Seg, end: 0 | 1): string | undefined {
+  if (ramp.type !== 'lacznica' || ramp.ring || auxSpot(net, ramp, end)) return undefined;
+  const id = end ? ramp.b : ramp.a, arms = endsAt(net, id); if (arms.length < 3 || arms.some((a) => a.seg.ring)) return undefined;
+  const pair = mainPair(arms), x = arms.find((a) => a.seg === ramp && a.end === end)!; if (!pair || pair.includes(x)) return undefined;
+  const name = x.nOut > 0 ? 'Pas wyłączania' : 'Pas włączania';
+  if (ramp.f.length && ramp.r.length) return 'Pasy włączania i wyłączania może mieć tylko łącznica jednokierunkowa.';
+  if (net.nodes.get(id)!.signals) return `${name} nie działa razem ze światłami. Wyłącz je na tym skrzyżowaniu.`;
+  if (!smooth([x, ...pair], pair)) return `${name} wymaga łagodnego połączenia. Dodaj punkt i poprowadź koniec łącznicy bardziej wzdłuż drogi.`;
+  if (!smooth(arms, pair)) return `${name} nie zmieści się, bo dochodzi tu też inna droga. Podłącz łącznicę w innym miejscu.`;
+  return `${name} może być tylko z prawej strony jezdni i zgodnie z kierunkiem ruchu.`;
 }
 
 export interface Span { a: number; b: number; n: number }
@@ -59,13 +73,13 @@ interface Walk { parts: { seg: number; rev: boolean; a: number; b: number }[]; l
 function walk(net: Network, { kind, main }: AuxSpot, want: number): Walk {
   const w: Walk = { parts: [], len: 0, weave: false }; let cur = main, rem = want;
   for (let hop = 0; hop < 8; hop++) {
-    const { seg, end } = cur; if (seg.locked || !wide(seg)) break;
+    const { seg, end } = cur; if (seg.locked || seg.ring) break;
     const len = net.geom(seg).path.length, rev = kind === 'in' ? end === 1 : end === 0, F = end ? seg.a : seg.b;
     const put = (t: number) => { if (t >= 60) { w.parts.push({ seg: seg.id, rev, a: end ? len - t : 0, b: end ? len : t }); w.len += t; } };
     if (rem <= len - NEAR) { put(rem); break; }
     const at = endsAt(net, F), join = at.length === 2 && !net.nodes.get(F)!.signals && devOf(at[0], at[1]) < 0.6;
     if (join) {
-      const nx = at.find((a) => a.seg !== seg), ok = nx && !nx.seg.locked && wide(nx.seg) && (kind === 'in' ? nx.nOut : nx.nIn) > 0;
+      const nx = at.find((a) => a.seg !== seg), ok = nx && !nx.seg.locked && !nx.seg.ring && (kind === 'in' ? nx.nOut : nx.nIn) > 0;
       put(len); rem -= len; if (!ok || rem < NEAR) break; cur = nx; continue;
     }
     // pas włączania dochodzi do zjazdu (albo odwrotnie): powstaje pas przeplatania
@@ -114,21 +128,21 @@ export function expand(net: Network): Network {
 /** Identyfikator odcinka narysowanego przez gracza. */
 export const srcId = (s: Seg) => s.src ?? s.id;
 
-/** Dodaje domyślne pasy przy końcach właśnie narysowanej łącznicy. */
-export function autoAux(net: Network, pts: DrawPoint[], segs: number[]) {
-  const ends = [pts[0], pts[pts.length - 1]];
-  for (const id of segs) {
-    const s = net.segs.get(id); if (!s || s.type !== 'lacznica') continue;
-    for (const end of [0, 1] as const) {
-      const n = net.nodes.get(end ? s.b : s.a)!; if (!ends.some((p) => Math.hypot(p.x - n.x, p.z - n.z) < 8)) continue;
-      addAux(net, s, end);
-    }
-  }
-}
 /** Pas o domyślnej długości, o ile jest na niego miejsce. */
 function addAux(net: Network, s: Seg, end: 0 | 1) {
-  const spot = auxSpot(net, s, end), key = end ? 'auxB' : 'auxA'; if (!spot || spot.own || s[key]) return;
-  s[key] = AUX[spot.kind]; if (!auxInfo(net, s, end)!.len) s[key] = undefined;
+  const spot = auxSpot(net, s, end), key = end ? 'auxB' : 'auxA'; if (!spot || spot.own || s[key]) return false;
+  s[key] = usual(spot.kind, spot.main.seg) || undefined; if (s[key] && !auxInfo(net, s, end)!.len) s[key] = undefined;
+  return !!s[key];
+}
+type Spots = Map<string, number[]>;
+const eachEnd = (net: Network, f: (s: Seg, end: 0 | 1, key: string) => void) => { for (const s of net.segs.values()) if (s.type === 'lacznica' && !s.locked) for (const end of [0, 1] as const) { const q = auxSpot(net, s, end); if (q) f(s, end, `${end ? s.b : s.a}:${q.kind}`); } };
+/** Miejsca, w których łącznice dochodzą dziś do jezdni głównych. */
+export function auxSpots(net: Network): Spots { const m: Spots = new Map(); eachEnd(net, (s, _, k) => m.set(k, [...(m.get(k) ?? []), s.id])); return m; }
+/** Dodaje domyślne pasy w miejscach, których nie było wcześniej. Zwraca funkcję, która je usuwa. */
+export function freshAux(net: Network, before: Spots): () => void {
+  const now = auxSpots(net), added: [Seg, 'auxA' | 'auxB'][] = [];
+  eachEnd(net, (s, end, k) => { const old = before.get(k); if ((!old || (now.get(k)!.length > old.length && !old.includes(s.id))) && addAux(net, s, end)) added.push([s, end ? 'auxB' : 'auxA']); });
+  return () => { for (const [s, k] of added) s[k] = undefined; };
 }
 /** Dodaje domyślne pasy przy wszystkich łącznicach sieci. */
 export function allAux(net: Network) { for (const s of net.segs.values()) if (s.type === 'lacznica') for (const end of [0, 1] as const) addAux(net, s, end); }
