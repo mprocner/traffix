@@ -1,0 +1,32 @@
+// Podgląd świata: węzeł karo z sygnalizacją, rondo i ruch. ?cam=1..4
+import { build } from '../src/core/build';
+import { Network } from '../src/core/network';
+import type { RoadSpec } from '../src/core/types';
+import { loadModels } from '../src/render/models';
+import { World } from '../src/render/world';
+import { Sim } from '../src/sim/sim';
+const P = (x: number, z: number, h = 0, r = 0) => ({ x, z, h, r });
+const n = new Network(), ex: RoadSpec = { type: 'ekspres', f: 2, r: 2 }, al: RoadSpec = { type: 'aleja', f: 2, r: 2 }, ra: RoadSpec = { type: 'lacznica', f: 1, r: 0 }, ul: RoadSpec = { type: 'ulica', f: 1, r: 1 };
+const log = (r: unknown) => { if (!(r as { ok: boolean }).ok) console.error(JSON.stringify(r)); };
+log(n.addRoad([P(-300, 0), P(300, 0)], ex));
+log(n.addRoad([P(0, -300), P(0, -200), P(0, -95, 6.2), P(0, 95, 6.2), P(0, 175), P(0, 300)], al));
+log(n.addRoad([P(-230, 0), P(-150, 38), P(-60, 80, 5), P(0, 80, 6.2)], ra));
+log(n.addRoad([P(0, 80, 6.2), P(60, 80, 5), P(150, 38), P(230, 0)], ra));
+log(n.addRoad([P(230, 0), P(150, -38), P(60, -80, 5), P(0, -80, 6.2)], ra));
+log(n.addRoad([P(0, -80, 6.2), P(-60, -80, 5), P(-150, -38), P(-230, 0)], ra));
+log(n.addRoad([P(-300, 200), P(300, 200)], ul));
+log(n.addRoundabout(0, 200, 0, 22, 2));
+for (const [x, z] of [[0, 80], [0, -80]]) { const q = n.nodeNear(x, z, 0, 6, 99); if (q) q.signals = true; }
+let id = 9000; const prop = (kind: string, x: number, z: number, rot = 0) => n.props.set(++id, { id, kind, x, z, rot, k: id });
+for (let i = 0; i < 40; i++) prop(['drzewo1', 'drzewo2', 'brzoza', 'swierk'][i % 4], -280 + (i * 97) % 560, (i % 2 ? 1 : -1) * (120 + (i * 53) % 40));
+prop('blok5', -90, 240, 0); prop('blok5', -180, 240, 0); prop('wiezowiec', 80, 250, 0); prop('kosciol', 180, 250, 0); prop('market', 110, 145, 0); prop('dom', -100, 160, 0);
+for (let i = -6; i < 7; i++) prop('latarnia', i * 40, 208, 0);
+const b = build(n), w = new World(document.getElementById('w')!, await loadModels());
+w.setPlot({ x0: -300, z0: -300, x1: 300, z1: 300 }); w.setNetwork(n, b); w.home();
+const at = (x: number, z: number) => n.nodeNear(x, z, 0, 3, 99)!.id, ends = [at(-300, 0), at(300, 0), at(0, -300), at(0, 300), at(-300, 200), at(300, 200)];
+const sim = new Sim(b, ends.flatMap((a) => ends.filter((c) => c !== a).map((c) => ({ from: a, to: c, q: 180 }))));
+console.log('brak', JSON.stringify(sim.unreachable()));
+for (let i = 0; i < 8 * 120; i++) sim.step();
+const views: Record<number, number[][]> = { 1: [[-60, 28, 145], [0, 4, 70]], 2: [[45, 26, 250], [0, 0, 198]], 3: [[22, 14, 128], [-4, 6, 60]], 4: [[-235, 26, 45], [-190, 0, 0]] };
+(window as unknown as { view: (k: number) => void }).view = (k) => { if (!k) w.home(); else { const [p, t] = views[k]; w.controls.target.set(t[0], 0, t[2]); w.camera.position.set(p[0], p[1], p[2]); } w.render(sim, 0, 0); w.render(sim, 0, 0.1); };
+document.title = 'ok';
