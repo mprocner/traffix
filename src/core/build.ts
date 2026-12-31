@@ -157,6 +157,9 @@ export function build(net: Network): Built {
   }
   for (const c of conns) { c.from.conns.push(c); c.from.dir.outs.push(c); c.to.feeders.push(c); }
 
+  // na skrzyżowanie bez pierwszeństwa i bez świateł wjeżdża się powoli
+  for (const c of conns) if (!c.flow && !c.signal && c.level < 2 && !c.from.dir.seg.ring) for (let j = 0; j < c.v.length; j++) c.v[j] = Math.min(c.v[j], 7.5);
+
   // 6. prędkości: hamowanie z wyprzedzeniem, łagodne wejście w niższy limit na zjazdach
   for (const l of lanes) {
     const up = l.feeders.filter((c) => c.flow).map((c) => c.from.dir.vlim), vp = up.length ? Math.max(...up) : 0;

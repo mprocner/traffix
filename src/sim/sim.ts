@@ -24,7 +24,7 @@ export class Veh {
   trail: Line[] = [];
   /** boczne przesunięcie zanikające po zmianie pasa */ lat = 0; blink = 0;
   lcT = -9; wait = 0; stopped = false; coop: Veh | null = null; coopT = 0; still = 0;
-  gone = false;
+  gone = false; /** przegapił zjazd */ lost = false;
   readonly rnd: number;
   constructor(readonly id: number, readonly kind: VKind, readonly spec: Spec, readonly look: number, public route: Route, readonly od: number, readonly born: number) { this.rnd = look; }
   get len() { return this.spec.len; }
@@ -32,6 +32,8 @@ export class Veh {
 
 export const DT = 0.125;
 const S0 = 1.8;
+/** największa część pasa ronda, jaką mogą zająć auta */
+const RING_FILL = 0.6;
 
 /** Czas przejechania x przy starcie z prędkością v i dążeniu do vt. */
 function timeTo(x: number, v: number, a: number, vt: number): number {
@@ -58,6 +60,7 @@ export class Sim {
   /** liczba pojazdów, które dotarły do celu, dla każdej relacji */
   readonly done: number[];
   readonly spawned: number[];
+  /** pojazdy, które nie zdążyły zmienić pasa i wyjechały nie tam, gdzie chciały */ missed = 0;
   removed = 0; arrived = 0;
   /** średnia prędkość na odcinkach / prędkość dopuszczalna */
   readonly flow = new Map<number, { v: number; sum: number; n: number; ratio: number }>();
@@ -129,12 +132,26 @@ export class Sim {
   }
 
   // ---- napływ ----
+  /** Miejsce od początku pasa do tyłu ostatniego auta, także gdy stoi już za najbliższym węzłem, i jego prędkość. */
+  private tailOf(lk: Link): [room: number, v: number] {
+    const t = lk.vehs[lk.vehs.length - 1];
+    if (t) return [t.s - t.len, t.v];
+    let r = 1e3, v = 0;
+    const L0 = lk.line.len;
+    if (L0 < 120) for (const c of lk.lane!.conns) {
+      const a = this.conns[c.id].vehs.at(-1), b = a ? undefined : this.lanes[c.to.id].vehs.at(-1);
+      const q = a ? L0 + a.s - a.len : b ? L0 + c.line.len + b.s - b.len : 1e3;
+      if (q < r) { r = q; v = (a ?? b)!.v; }
+    }
+    return [r, v];
+  }
+
   private spawn() {
     this.demand.forEach((d, i) => {
       if (!this.routes[i] || d.q <= 0) return;
       this.acc[i] -= (d.q / 3600) * DT;
       while (this.acc[i] <= 0) {
-        this.acc[i] += -Math.log(1 - this.rand() * 0.98) * 0.7 + 0.3;
+        this.acc[i] += -Math.log(1 - this.rand() * 0.98) * 0.543 + 0.5; // średnio 1
         const k = this.inlets.findIndex((n) => n.node === d.from);
         if (this.backlog[k].length < 60) this.backlog[k].push({ od: i, t: this.t });
       }
@@ -148,11 +165,11 @@ export class Sim {
         let best: Link | null = null, room = 0;
         d.lanes.forEach((l, j) => {
           if (rt.cost[0][j] > min || tried.has(l.id)) return;
-          const lk = this.lanes[l.id], tail = lk.vehs[lk.vehs.length - 1], r = tail ? tail.s - tail.len : 1e3;
+          const lk = this.lanes[l.id], r = this.tailOf(lk)[0];
           if (r > room) { room = r; best = lk; }
         });
         if (!best) continue;
-        const lk = best as Link, tail = lk.vehs[lk.vehs.length - 1];
+        const lk = best as Link, tv = this.tailOf(lk)[1], tail = room < 1e3 ? { v: tv } : undefined;
         const u = this.rand(), h = this.heavyShare;
         const kind: VKind = u < h * 0.75 ? 'truck' : u < h ? 'bus' : u < h + 0.1 ? 'van' : 'car';
         const sp = VSPEC[kind], v0 = Math.min(lk.v[0], sp.vmax, tail ? Math.max(tail.v, Math.sqrt(Math.max(0, tail.v * tail.v + 4 * (room - 4)))) : 99);
@@ -223,6 +240,7 @@ export class Sim {
         if (endD > look) { env = Math.min(env, Math.sqrt(c.v[0] ** 2 + 2 * BRAKE * endD)); break; }
         // tył pojazdu, który właśnie opuścił ten pas – także gdy zjechał w inną stronę
         this.rearGuard(v, link, c, endD, (a) => { acc = Math.min(acc, a); });
+        this.sibGuard(v, c, endD, (a) => { acc = Math.min(acc, a); });
         const need = c.conf.length > 0 || c.signal || c.stop;
         if (need) {
           if (mine) {
@@ -240,6 +258,7 @@ export class Sim {
         const c = link.conn!;
         if (first) { const mine = v.res.find((r) => r.c === c); if (mine) this.inJunction(v, mine, -v.s, stopAt, (a) => { acc = Math.min(acc, a); }); }
         this.rearGuard(v, link, null, endD, (a) => { acc = Math.min(acc, a); });
+        if (first) this.sibGuard(v, c, -v.s, (a) => { acc = Math.min(acc, a); });
         env = Math.min(env, Math.sqrt(c.to.v[0] ** 2 + 2 * BRAKE * Math.max(0, endD)));
         dist = endD; link = this.lanes[c.to.id];
         if (first) { /* na łączniku ri wskazuje już odcinek docelowy */ }
@@ -274,6 +293,19 @@ export class Sim {
     if (i < 0) { link.out = null; return; }
     const div = c && c.line !== took ? c.sib.find((q) => q.o.line === took)?.div ?? 0 : 0;
     if (r < div) limit(this.follow(v, endD + r, w.v)); else if (r > 40) link.out = null;
+  }
+
+  /** Auto z tego samego pasa stoi na sąsiedniej relacji i jego tył jeszcze zajmuje wspólny początek. start = odległość do początku łącznika. */
+  private sibGuard(v: Veh, c: Conn, start: number, limit: (a: number) => void) {
+    for (const q of c.sib) {
+      const l = this.conns[q.o.id].vehs;
+      for (let i = l.length - 1; i >= 0; i--) {
+        const w = l[i], r = w.s - w.len;
+        if (w === v || w.s < -start) continue;
+        if (r < q.div) limit(this.follow(v, start + r, w.v));
+        break;
+      }
+    }
   }
 
   private chooseFrom(v: Veh, l: LaneB, ri: number): Conn | null {
@@ -327,16 +359,19 @@ export class Sim {
       if (lt === 'y' && (v.v * v.v) / (2 * Math.max(d - 0.5, 0.1)) < 3.2) return false;
     } else if (c.stop && !v.stopped) { if (v.v < 0.4 && d < 4) v.stopped = true; else return false; }
     const list = this.nodeRes.get(c.node)!, tgt = this.lanes[c.to.id];
-    if (!c.flow) {
+    const onRing = c.from.dir.seg.ring !== undefined && c.from.dir.seg.ring === c.to.dir.seg.ring;
+    if (!c.flow && !onRing) {
       // nie wjeżdżaj, jeśli nie ma gdzie zjechać
       let used = 0;
       for (const e of list) if (e.c.to === c.to && e.prog < e.c.line.len) used += e.veh.len + S0;
       const tail = tgt.vehs[tgt.vehs.length - 1];
       if (tail) { const free = tail.s - tail.len + (tail.v > 4 ? tail.v * 2.5 : tail.v * 0.8); if (free < used + v.len + 1) return false; }
       else if (used > 0 && tgt.line.len < used + v.len) return false;
-      if (c.to.dir.seg.ring && !c.from.dir.seg.ring && !this.ringRoom(v, c)) return false;
+      if (c.to.dir.seg.ring && !this.ringRoom(v, c)) return false;
     }
     const vt = Math.max(3, Math.min(c.v[c.v.length >> 1], v.spec.vmax)), a = v.spec.a, impatience = Math.max(0.3, 1 - v.wait / 25);
+    // bez świateł kierowcy przepuszczają się z zapasem, zamiast wciskać się w sekundową lukę
+    const care = !c.signal && !c.flow && !onRing && c.level < 2 && !c.to.dir.seg.ring ? 1.1 : 0;
     let ahead: Set<Veh> | null = null;
     for (const k of c.conf) {
       const tIn = timeTo(d + k.a0, v.v, a, vt), tOut = timeTo(d + k.a1 + v.len, v.v, a, vt), tEnd = timeTo(d + c.line.len, v.v, a, vt);
@@ -357,8 +392,8 @@ export class Sim {
           return false;
         }
         const wIn = timeTo(k.b0 - e.prog, w.v, w.spec.a, wv), wOut = timeTo(k.b1 + w.len - e.prog, w.v, w.spec.a, wv);
-        if (tIn > wOut + 0.35) continue;
-        if (e.prog < 0 && wIn > tOut + 1) { (ahead ??= new Set()).add(w); continue; }
+        if (tIn > wOut + 0.35 + care) continue;
+        if (e.prog < 0 && wIn > tOut + 1 + care) { (ahead ??= new Set()).add(w); continue; }
         return false;
       }
       if (k.pr < 0 && !this.gapOK(k.o, k.b0, k.merge ? tEnd + v.len / vt : tOut, (k.merge ? 1.1 : 0.9) * impatience, k.merge ? Math.min(vt, Math.sqrt(v.v * v.v + 2 * a * (d + c.line.len))) : 0)) return false;
@@ -369,25 +404,20 @@ export class Sim {
     return true;
   }
 
-  /** Pełny pierścień aut, z których każde chce jechać dalej, nigdy się nie rozładuje – zostaw choć jeden wolny łuk. */
+  /** Na rondo wjeżdża się tylko wtedy, gdy na pierścieniu zostaje dość luk, żeby auta zawsze mogły jechać dalej. */
   private ringRoom(v: Veh, c: Conn): boolean {
-    const ring = c.to.dir.seg.ring, stays = (w: Veh, dir: Dir) => {
-      const i = w.route.dirs.indexOf(dir.key, Math.max(0, w.ri - 1)), nx = i >= 0 ? w.route.dirs[i + 1] : undefined;
-      return nx !== undefined && this.built.dirs.get(nx)!.seg.ring === ring;
-    };
-    if (!stays(v, c.to.dir)) return true;
-    // miejsca liczone osobno dla każdego pasa pierścienia, jednostką jest auto osobowe
-    const unit = (w: Veh) => Math.max(1, (w.len + S0) / 6.3), seen = new Set<Veh>([v]);
+    const ring = c.to.dir.seg.ring, unit = (w: Veh) => w.len + S0, seen = new Set<Veh>([v]);
     let room = 0, busy = unit(v);
+    const add = (w: Veh) => { if (!seen.has(w)) { seen.add(w); busy += unit(w); } };
     for (const d of this.built.dirs.values()) {
       if (d.seg.ring !== ring) continue;
       const l = d.lanes[Math.min(c.to.idx, d.lanes.length - 1)];
-      room += Math.max(1, Math.floor((l.line.len + 1) / 6.3));
-      const add = (w: Veh) => { if (!seen.has(w) && stays(w, d)) { seen.add(w); busy += unit(w); } };
+      room += l.line.len;
       this.lanes[l.id].vehs.forEach(add);
+      for (const q of l.feeders) if (q.from.dir.seg.ring === ring && q.from.idx === l.idx) { room += q.line.len; this.conns[q.id].vehs.forEach(add); }
       for (const e of this.nodeRes.get(d.from)!) if (e.c.to === l) add(e.veh);
     }
-    return busy <= room - 1;
+    return busy <= Math.max(room * RING_FILL, 12);
   }
 
   /** Czy nikt z pierwszeństwem nie dojedzie do strefy konfliktu przed upływem czasu tout + margin. */
@@ -396,7 +426,6 @@ export class Sim {
     const horizon = tout + margin;
     const bad = (w: Veh, dist: number) => {
       if (w.res.some((r) => r.c === o)) return false; // już rozpatrzony
-      if (w.v < 0.4 && w.wait > 1.2) return false; // stoi i czeka na coś innego
       const extra = vEnd ? catchUp(w.v, vEnd) : 0;
       return timeTo(dist + b0, w.v, w.spec.a, Math.max(w.v, 6)) < horizon + extra;
     };
@@ -405,6 +434,7 @@ export class Sim {
       for (const w of lk.vehs) {
         const D = dist + l.line.len - w.s;
         if (D > 300) return true;
+        if (w.v < 0.4 && w.wait > 1.2 && !w.res.length) return true; // stoi na linii i czeka, a za nim cała kolejka
         if (depth === 0) { if (w.nc === o && bad(w, D)) return false; }
         else if (this.goesVia(w, o) && bad(w, D)) return false;
       }
@@ -440,7 +470,7 @@ export class Sim {
         this.enter(v, this.conns[c.id]); v.ri++;
       } else { this.enter(v, this.lanes[l.conn!.to.id]); v.nc = null; v.stopped = false; v.wait = 0; }
     }
-    if (v.still > 12) this.unstick(v);
+    if (v.still > 12 || (v.still > 4 && !v.nc && v.link.lane?.conns[0]?.flow)) this.unstick(v);
   }
 
   private enter(v: Veh, to: Link) {
@@ -455,7 +485,7 @@ export class Sim {
     to.vehs.splice(i, 0, v);
   }
 
-  private finish(v: Veh) { this.done[v.od]++; this.arrived++; this.drop(v); }
+  private finish(v: Veh) { if (v.lost) this.missed++; else { this.done[v.od]++; this.arrived++; } this.drop(v); }
 
   private drop(v: Veh) {
     v.gone = true;
@@ -473,6 +503,13 @@ export class Sim {
       if (best) {
         const rest = this.router.route(best.to.dir.key, dest);
         if (rest) { v.route = this.router.info([...v.route.dirs.slice(0, v.ri + 1), ...rest.dirs]); v.nc = null; v.still = 0; return; }
+      }
+      // przegapiony zjazd bez możliwości powrotu: wyjeżdża najbliższą drogą z mapy
+      if (l.conns[0].flow) {
+        const c = l.conns[0];
+        let out: Route | undefined, bt = Infinity;
+        for (const d of new Set(this.demand.map((q) => q.to))) { const t = this.router.timeTo(c.to.dir.key, d); if (t < bt) { const r = this.router.route(c.to.dir.key, d); if (r) { bt = t; out = r; } } }
+        if (out) { v.route = this.router.info([...v.route.dirs.slice(0, v.ri + 1), ...out.dirs]); v.lost = true; v.nc = null; v.still = 0; return; }
       }
     }
     const inside = !l || !!l.dir.seg.ring || !v.nc;
